@@ -2,6 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { AppException } from '../common/app.exception.js';
 import { ErrorCode } from '../common/error-codes.js';
 import { moneyFromApi, moneyToApi } from '../common/money.js';
+import { optionalText, rejectNullFields } from '../common/validation.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { CityDto, CreateCityDto, UpdateCityDto } from './dto/city.dto.js';
@@ -49,6 +50,7 @@ export class CitiesService {
   }
 
   async update(id: string, dto: UpdateCityDto): Promise<CityDto> {
+    rejectNullFields(dto, ['nameAr', 'active', 'deliveryFee', 'sortOrder', 'neighborhoods']);
     await this.get(id);
     const city = await this.prisma.$transaction(async (tx) => {
       if (dto.neighborhoods) {
@@ -61,7 +63,7 @@ export class CitiesService {
         where: { id },
         data: {
           nameAr: dto.nameAr?.trim(),
-          nameEn: dto.nameEn === undefined ? undefined : dto.nameEn.trim() || null,
+          nameEn: optionalText(dto.nameEn),
           active: dto.active,
           deliveryFee: dto.deliveryFee === undefined ? undefined : moneyFromApi(dto.deliveryFee),
           sortOrder: dto.sortOrder,

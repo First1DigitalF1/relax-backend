@@ -24,11 +24,11 @@ export class NeighborhoodInputDto {
   @MaxLength(100)
   nameAr!: string;
 
-  @ApiPropertyOptional({ example: 'Al Narjis' })
+  @ApiPropertyOptional({ type: String, nullable: true, example: 'Al Narjis' })
   @IsOptional()
   @IsString()
   @MaxLength(100)
-  nameEn?: string;
+  nameEn?: string | null;
 }
 
 export class NeighborhoodDto {
@@ -45,11 +45,11 @@ export class CreateCityDto {
   @MaxLength(100)
   nameAr!: string;
 
-  @ApiPropertyOptional({ example: 'Riyadh' })
+  @ApiPropertyOptional({ type: String, nullable: true, example: 'Riyadh' })
   @IsOptional()
   @IsString()
   @MaxLength(100)
-  nameEn?: string;
+  nameEn?: string | null;
 
   @ApiPropertyOptional({ default: true })
   @IsOptional()

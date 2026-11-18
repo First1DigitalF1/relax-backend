@@ -23,6 +23,11 @@
 - Smoke test grew to 15 checks.
 - **Not verified:** clicking through the UI. The browser pane resolves `.claude/launch.json` from the old Arabic-named folder, which must stay untouched.
 
+### Fix: null on PATCH (2026-11-18)
+- Sending `null` for optional text (English names, addresses, branch working hours) on update returned 500 `INTERNAL_ERROR` (`null.trim()`). Now `null`, `""` or whitespace clears the field (stored as NULL).
+- `null` for a required field (`nameAr`, `phone`, `cityId`, `addressAr`, `active`, `deliveryFee`, …) now returns 400 `VALIDATION_FAILED` with `errors: ["isNotEmpty"]` instead of a database 500.
+- Helpers: `optionalText()` / `rejectNullFields()` in `src/common/validation.ts`. Smoke test grew to 17 checks.
+
 ## Before production (must do)
 - **The JWT is stored in localStorage** (`frontend/src/stores/authStore.ts`). Move it to an httpOnly, Secure, SameSite cookie (with CSRF protection) and add short-lived access tokens with refresh before production.
 - Rate limiter storage is in memory. Use a shared store (e.g. Redis) if more than one API instance runs, and enable Express `trust proxy` behind a reverse proxy.

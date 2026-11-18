@@ -22,6 +22,30 @@ function flatten(errors: ValidationError[], parent = ''): FieldError[] {
 }
 
 /**
+ * PATCH semantics for optional nullable text: `undefined` = leave unchanged; `null`, "" or whitespace = clear (store NULL).
+ * Note: @IsOptional() lets `null` through validation, so services must handle it.
+ */
+export function optionalText(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  return value.trim() || null;
+}
+
+/**
+ * PartialType update DTOs accept `null` for every field (via @IsOptional). For non-nullable columns that would
+ * become a 500 from the database; reject it as 400 VALIDATION_FAILED instead, in the usual details format.
+ */
+export function rejectNullFields(dto: object, fields: string[]): void {
+  const record = dto as Record<string, unknown>;
+  const nulls = fields.filter((f) => record[f] === null);
+  if (nulls.length > 0) {
+    throw new AppException(ErrorCode.VALIDATION_FAILED, HttpStatus.BAD_REQUEST, {
+      fields: nulls.map((field) => ({ field, errors: ['isNotEmpty'] })),
+    });
+  }
+}
+
+/**
  * Global pipe. Failures become 400 `{ error: { code: "VALIDATION_FAILED", details: { fields: FieldError[] } } }`
  * with no English sentences, so the UI can map field + constraint to its own language.
  */

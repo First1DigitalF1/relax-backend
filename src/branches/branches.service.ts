@@ -1,6 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { AppException } from '../common/app.exception.js';
 import { ErrorCode } from '../common/error-codes.js';
+import { optionalText, rejectNullFields } from '../common/validation.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { BranchDto, CreateBranchDto, UpdateBranchDto } from './dto/branch.dto.js';
@@ -47,20 +48,20 @@ export class BranchesService {
   }
 
   async update(id: string, dto: UpdateBranchDto): Promise<BranchDto> {
+    rejectNullFields(dto, ['cityId', 'nameAr', 'phone', 'addressAr', 'active']);
     await this.get(id);
     if (dto.cityId) await this.assertCity(dto.cityId);
-    const optional = (v: string | undefined) => (v === undefined ? undefined : v.trim() || null);
     const branch = await this.prisma.branch.update({
       where: { id },
       data: {
         cityId: dto.cityId,
         nameAr: dto.nameAr?.trim(),
-        nameEn: optional(dto.nameEn),
+        nameEn: optionalText(dto.nameEn),
         phone: dto.phone,
         addressAr: dto.addressAr?.trim(),
-        addressEn: optional(dto.addressEn),
-        workingHoursSummaryAr: optional(dto.workingHoursSummaryAr),
-        workingHoursSummaryEn: optional(dto.workingHoursSummaryEn),
+        addressEn: optionalText(dto.addressEn),
+        workingHoursSummaryAr: optionalText(dto.workingHoursSummaryAr),
+        workingHoursSummaryEn: optionalText(dto.workingHoursSummaryEn),
         active: dto.active,
       },
       include: branchInclude,

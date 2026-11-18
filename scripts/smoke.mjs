@@ -116,6 +116,38 @@ await check('validation details are field + constraint codes (no English text)',
   assert.equal(nested.json.error.details.fields[0].field, 'neighborhoods.0.nameAr');
 });
 
+await check('PATCH with null clears optional branch text, then restores', async () => {
+  const before = (await call('GET', '/branches/branch-makkah')).json;
+  const cleared = await call('PATCH', '/branches/branch-makkah', {
+    token,
+    body: { workingHoursSummaryAr: null, workingHoursSummaryEn: null, nameEn: null },
+  });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.json.workingHoursSummary, '');
+  assert.equal(cleared.json.workingHoursSummaryEn, null);
+  assert.equal(cleared.json.nameEn, null);
+  const restored = await call('PATCH', '/branches/branch-makkah', {
+    token,
+    body: {
+      workingHoursSummaryAr: before.workingHoursSummary || null,
+      workingHoursSummaryEn: before.workingHoursSummaryEn,
+      nameEn: before.nameEn,
+    },
+  });
+  assert.equal(restored.status, 200);
+  assert.equal(restored.json.workingHoursSummary, before.workingHoursSummary);
+  assert.equal(restored.json.nameEn, before.nameEn);
+});
+
+await check('PATCH with null on a required field -> 400 (not 500)', async () => {
+  const branch = await call('PATCH', '/branches/branch-makkah', { token, body: { phone: null, active: null } });
+  assert.equal(branch.status, 400);
+  assert.deepEqual(branch.json.error.details.fields.map((f) => f.field).sort(), ['active', 'phone']);
+  const city = await call('PATCH', '/cities/city-makkah', { token, body: { nameAr: null } });
+  assert.equal(city.status, 400);
+  assert.equal(city.json.error.code, 'VALIDATION_FAILED');
+});
+
 await check('unknown field rejected (whitelist) -> 400', async () => {
   const { status } = await call('PATCH', '/branches/branch-riyadh', { token, body: { staffCount: 99 } });
   assert.equal(status, 400);

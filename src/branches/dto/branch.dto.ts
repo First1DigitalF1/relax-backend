@@ -18,11 +18,11 @@ export class CreateBranchDto {
   @MaxLength(120)
   nameAr!: string;
 
-  @ApiPropertyOptional({ example: 'Riyadh' })
+  @ApiPropertyOptional({ type: String, nullable: true, example: 'Riyadh' })
   @IsOptional()
   @IsString()
   @MaxLength(120)
-  nameEn?: string;
+  nameEn?: string | null;
 
   @ApiProperty({ example: '+966112345678' })
   @Matches(SAUDI_PHONE)
@@ -35,23 +35,23 @@ export class CreateBranchDto {
   @MaxLength(300)
   addressAr!: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ type: String, nullable: true })
   @IsOptional()
   @IsString()
   @MaxLength(300)
-  addressEn?: string;
+  addressEn?: string | null;
 
-  @ApiPropertyOptional({ example: 'السبت - الخميس: 9:00 ص - 11:00 م' })
+  @ApiPropertyOptional({ type: String, nullable: true, example: 'السبت - الخميس: 9:00 ص - 11:00 م' })
   @IsOptional()
   @IsString()
   @MaxLength(200)
-  workingHoursSummaryAr?: string;
+  workingHoursSummaryAr?: string | null;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ type: String, nullable: true, description: 'null or empty clears it' })
   @IsOptional()
   @IsString()
   @MaxLength(200)
-  workingHoursSummaryEn?: string;
+  workingHoursSummaryEn?: string | null;
 
   @ApiPropertyOptional({ default: true })
   @IsOptional()
