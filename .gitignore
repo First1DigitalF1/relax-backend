@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+# env files: never commit secrets
+.env
+.env.*
+!.env.example
+# embedded PostgreSQL data directory (local dev only)
+.pgdata/
+# Prisma generated client
+src/generated/

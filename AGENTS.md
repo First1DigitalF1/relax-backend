@@ -1,0 +1,67 @@
+# AGENTS.md: Let's Relax backend
+
+Arabic-first (Arabic + English) booking platform for a single luxury home-spa business in Saudi Arabia.
+There is one business and no `tenantId`. SaaS screens (billing, marketplace add-ons) stay behind feature flags for later.
+Frontend: `F:\relax\frontend` (React 19 + Vite). Backend: this repo. Each is its own git repo.
+Full analysis: `docs/RECON_REPORT.md`. Status and backlog: `PROGRESS.md`.
+
+## Stack
+NestJS 12 (ESM, `"type": "module"`) · TypeScript 6 (strict, nodenext) · Prisma 7 (`prisma-client` generator + `@prisma/adapter-pg`) · PostgreSQL 17 · argon2 · JWT (`@nestjs/jwt`) · class-validator · Swagger.
+
+## Run locally (Windows, PowerShell)
+```
+npm install
+copy .env.example .env      # then set the secrets
+npm run db:start            # terminal 1: embedded PostgreSQL 17 on :5433, data in .pgdata/ (Ctrl+C stops it)
+npm run db:migrate          # apply migrations + generate client
+npm run db:seed             # cities/branches from the frontend mock + first admin from SEED_ADMIN_*
+npm run dev                 # terminal 2: build + start API on :4000
+npm run test:smoke          # end-to-end checks against the running API
+npm run db:stop             # stop PostgreSQL from another terminal
+```
+- `DATABASE_URL` is the single database switch. To use Docker or a managed PostgreSQL, point it there and skip `db:start`/`db:stop`. No code changes are needed. `embedded-postgres` is a dev-only dependency.
+- Swagger: http://localhost:4000/api/docs (disabled when `NODE_ENV=production`).
+- Frontend: set `VITE_USE_REAL_API=true` and `VITE_API_URL=http://localhost:4000/api/v1` in `frontend/.env.local`.
+
+## Conventions
+- **Layout:** one folder per domain under `src/<domain>/` containing `*.module.ts`, `*.controller.ts`, `*.service.ts` and `dto/`. Relative imports use the `.js` extension (ESM).
+- **Routes:** prefixed with `/api/v1`. Plural resources. `PATCH` for partial updates. No hard deletes for reference data (use `active`).
+- **Auth:** a global guard means **every route needs a JWT unless marked `@Public()`**. Restrict roles with `@Roles('ADMIN')`. The token goes in `Authorization: Bearer <jwt>`.
+- **Errors:** always `{ "error": { "code": "SOME_CODE", "details"?: ... } }`. Codes live in `src/common/error-codes.ts`. Throw `AppException(code, status)`. **Never return translated sentences.** The frontend maps codes to text (`frontend/src/lib/http.ts`).
+- **Validation:** global `ValidationPipe` with `whitelist` and `forbidNonWhitelisted`. Unknown fields return 400 `VALIDATION_FAILED`.
+- **Success bodies:** plain JSON matching the frontend types in `frontend/src/types/domain.ts`, with extra fields allowed. Paginated lists return `{ items, total, page, pageSize, totalPages }`. Small reference tables (cities, branches) return plain arrays.
+- **Bilingual data:** `<field>Ar` is required and `<field>En` is nullable. Responses expose both, and clients fall back to Arabic. Enum values are English codes, never Arabic strings.
+- **Database naming:** snake_case tables and columns via `@@map`/`@map`. Timestamps are `timestamptz`, stored in UTC. Business timezone is `Asia/Riyadh`. Appointments are a local date plus `HH:mm`.
+- **Seeds:** idempotent (upserts). Reuse frontend mock ids (e.g. `city-riyadh`) while the frontend is migrating.
+
+## Money (the server is the source of truth)
+- **Database:** `Decimal(12,2)` in SAR. Arithmetic uses `Prisma.Decimal` (`src/common/money.ts`), never floats.
+- **API:** a **JSON number in SAR rounded to 2 decimals** (e.g. `25`, `172.5`). Inputs accept at most 2 decimals.
+- **Totals:** never trust client-sent totals. The server recomputes everything (`POST /orders/quote` in W4).
+- **VAT:** prices are **VAT-inclusive**, so `vat = gross × rate / (1 + rate)`. With the 15% rate that is `gross × 15/115`. The rate is read from settings (`vatRate`, default 0.15).
+- **Discount order:** line discounts → one coupon → admin manual discount → add delivery fee → derive VAT. Vouchers and gift cards come later.
+
+## Business defaults (configurable in settings/tables; no code change needed to adjust)
+| Rule | Default | Where it will live |
+|---|---|---|
+| Staff commission | **30%** of the service net price excluding VAT (add-ons included), earned when a booking is COMPLETED. Per-staff override. Tips go 100% to staff. Common Saudi home-spa range is 30–40%. | `settings.defaultCommissionRate` + `staff.commissionRate` (W2/W4) |
+| Cancellation | ≥12h before: free · 3–12h: **50%** fee · <3h or no-show: **100%** fee · admin-initiated: no fee | `cancellation_policies` table (`minHoursBefore`, `feePercent`) (W4) |
+| Loyalty | Earned only when a booking is COMPLETED **and** its order is PAID: `loyaltyPointsPerSar` × net excluding VAT. Ledger rows only, never a bare counter. | `settings` + `loyalty_transactions` (W4) |
+| Guest booking | Phone OTP required; the client record is created on verify | W3 |
+| Booking confirmation | Online payment → CONFIRMED; cash/bank transfer → PENDING until an admin confirms the payment | W4 |
+
+## Payments (design, W4+)
+- **Abstraction:** a `PaymentProvider` interface (`createPayment`, `verifyWebhook`, `refund`) with adapters.
+- **Enabled from the start:** `CASH` and `BANK_TRANSFER`, both confirmed manually by an admin.
+- **One sandbox gateway** to prove the full flow end to end. Choose it after verifying that it supports SAR.
+- **Disabled slots** for Moyasar, Tap, HyperPay, Tabby, Tamara and STC Pay. Enabling one = setting its env vars + a settings toggle.
+- **Card data:** never stored. Keep only the gateway reference and last4 if the gateway returns it.
+- **Webhooks:** verify the signature and stay idempotent (unique `(provider, eventId)`).
+
+## Hard rules
+- Never commit `.env` or secrets. `.env.example` holds names only.
+- Hash passwords with argon2. Never log passwords or tokens.
+- Availability and booking creation must check conflicts **inside a DB transaction** (row lock or exclusion constraint) to prevent double booking.
+- Keep Arabic intact: the database is UTF-8 and the smoke test checks the Arabic round trip.
+- One vertical slice at a time: schema → migration → seed → DTOs → service → controller + guard → Swagger → frontend switch behind `VITE_USE_REAL_API` → verify → commit → update PROGRESS.md.
+- Run the cheapest check that proves the slice: `npm run typecheck` + `npm run test:smoke`.

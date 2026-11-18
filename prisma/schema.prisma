@@ -1,0 +1,88 @@
+// Conventions (see AGENTS.md):
+// - Bilingual text: `<field>Ar` required, `<field>En` nullable (API falls back to Arabic).
+// - Money: Decimal(12, 2) in SAR. Timestamps: timestamptz, stored in UTC.
+// - Tables/columns are snake_case via @@map/@map; Prisma models stay PascalCase/camelCase.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+  // Compiled with tsc to dist/, so generated imports must point at .js files.
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  ADMIN
+  STAFF
+  CLIENT
+}
+
+model User {
+  id           String    @id @default(cuid())
+  name         String
+  email        String?   @unique
+  phone        String?   @unique
+  passwordHash String?   @map("password_hash")
+  role         UserRole
+  active       Boolean   @default(true)
+  lastLoginAt  DateTime? @map("last_login_at") @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("users")
+}
+
+model City {
+  id          String   @id @default(cuid())
+  nameAr      String   @map("name_ar")
+  nameEn      String?  @map("name_en")
+  active      Boolean  @default(true)
+  deliveryFee Decimal  @default(0) @map("delivery_fee") @db.Decimal(12, 2)
+  sortOrder   Int      @default(0) @map("sort_order")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  neighborhoods Neighborhood[]
+  branches      Branch[]
+
+  @@map("cities")
+}
+
+model Neighborhood {
+  id        String  @id @default(cuid())
+  cityId    String  @map("city_id")
+  nameAr    String  @map("name_ar")
+  nameEn    String? @map("name_en")
+  active    Boolean @default(true)
+  sortOrder Int     @default(0) @map("sort_order")
+
+  city City @relation(fields: [cityId], references: [id], onDelete: Cascade)
+
+  @@unique([cityId, nameAr])
+  @@index([cityId])
+  @@map("neighborhoods")
+}
+
+model Branch {
+  id                   String   @id @default(cuid())
+  cityId               String   @map("city_id")
+  nameAr               String   @map("name_ar")
+  nameEn               String?  @map("name_en")
+  phone                String
+  addressAr            String   @map("address_ar")
+  addressEn            String?  @map("address_en")
+  workingHoursSummaryAr String? @map("working_hours_summary_ar")
+  workingHoursSummaryEn String? @map("working_hours_summary_en")
+  active               Boolean  @default(true)
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  city City @relation(fields: [cityId], references: [id], onDelete: Restrict)
+
+  @@index([cityId])
+  @@map("branches")
+}

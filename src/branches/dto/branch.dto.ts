@@ -1,0 +1,79 @@
+import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
+import { IsBoolean, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+
+/** Saudi landline or mobile in E.164, e.g. +966112345678 or +966501234567. */
+const SAUDI_PHONE = /^\+966\d{8,9}$/;
+
+export class CreateBranchDto {
+  @ApiProperty({ example: 'city-riyadh' })
+  @IsString()
+  @MinLength(1)
+  cityId!: string;
+
+  @ApiProperty({ example: 'الرياض' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  nameAr!: string;
+
+  @ApiPropertyOptional({ example: 'Riyadh' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  nameEn?: string;
+
+  @ApiProperty({ example: '+966112345678' })
+  @Matches(SAUDI_PHONE)
+  phone!: string;
+
+  @ApiProperty({ example: 'طريق أنس بن مالك، حي الملقا، الرياض' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(300)
+  addressAr!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  addressEn?: string;
+
+  @ApiPropertyOptional({ example: 'السبت - الخميس: 9:00 ص - 11:00 م' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  workingHoursSummaryAr?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  workingHoursSummaryEn?: string;
+
+  @ApiPropertyOptional({ default: true })
+  @IsOptional()
+  @IsBoolean()
+  active?: boolean;
+}
+
+export class UpdateBranchDto extends PartialType(CreateBranchDto) {}
+
+/**
+ * Response shape. Keeps the frontend `Branch` fields (`address`, `workingHoursSummary`,
+ * `cityName` are the Arabic values) and adds the English counterparts.
+ */
+export class BranchDto {
+  @ApiProperty() id!: string;
+  @ApiProperty() nameAr!: string;
+  @ApiProperty({ type: String, nullable: true }) nameEn!: string | null;
+  @ApiProperty() cityId!: string;
+  @ApiProperty() cityName!: string;
+  @ApiProperty({ type: String, nullable: true }) cityNameEn!: string | null;
+  @ApiProperty() phone!: string;
+  @ApiProperty() address!: string;
+  @ApiProperty({ type: String, nullable: true }) addressEn!: string | null;
+  @ApiProperty() active!: boolean;
+  @ApiProperty() workingHoursSummary!: string;
+  @ApiProperty({ type: String, nullable: true }) workingHoursSummaryEn!: string | null;
+  @ApiProperty({ description: 'Always 0 until the staff module exists (wave W2)' }) staffCount!: number;
+}
