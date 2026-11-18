@@ -46,6 +46,31 @@
 - **Read-only this slice:** add-ons, highlights and categories. Their forms are later slices.
 - **Smoke test** grew to 21 checks. The public list deep-equals the frontend mock. The admin create check uses one fixed inactive service, `zz-smoke-service`, which is never shown publicly; re-runs accept 409 instead of creating more rows.
 
+## Catalog roadmap (W1 definition-of-done ladder)
+| Slice | Scope | Status |
+|---|---|---|
+| S1 | Services schema + seed + read API + admin POST/PATCH (scalars + categoryId); frontend read path | Done |
+| S2 | Service add/edit forms (admin) + `GET /service-categories` (read) | Done |
+| S3 | Add-on management (per-service add-ons: create/edit/deactivate, order) | Planned |
+| S4 | Benefits/includes management (service highlights, Ar/En, order) | Planned |
+| S5 | Category management (create/edit/deactivate, order) | Planned |
+| S6 | Packages: bundle of services, fixed price, optional `originalPrice`, total duration, active/popular, `sortOrder` | Planned |
+| S7 | Package pricing inside orders/quote | Not a new slice: part of W4 (`/orders/quote`) |
+
+**Deferred explicitly:** a package validity period and usage-count/redemption credits belong to a later **purchases** slice, after payments. No such columns exist in W1.
+
+### W1 Slice 2: service forms + categories read (2026-11-18)
+- **Smoke regression fix:** the exact-value mock-parity check broke as soon as an admin edited a seeded service. Smoke now runs a **contract** check instead:
+  - seeded ids in seed order;
+  - every mock field present with the right type;
+  - Arabic text non-empty;
+  - add-on ids and shape match `prisma/seed-data/services.json`;
+  - category names non-empty.
+- **Seed parity:** the exact-value comparison moved to `npm run seed:parity` (`scripts/seed-parity.mjs`). Run it **on a freshly seeded database only**.
+- **`GET /api/v1/service-categories`:** public. Anonymous callers see active categories only; an admin token sees all. Returns `id, slug, nameAr, nameEn, sortOrder, active`. No write endpoints for categories, add-ons or highlights.
+- **`/services` response:** gains additive `shortDescriptionEn`, `descriptionEn` and `sortOrder`, so the admin edit form can prefill them. The mock shape is unchanged.
+- **Verified:** `npm run typecheck` and `npm run build` (exit 0). After a restart from a fresh `dist`, `npm run test:smoke` passed 22 checks. `npm run seed:parity` reported all 8 seeded services matching.
+
 ## Before production (must do)
 - **The JWT is stored in localStorage** (`frontend/src/stores/authStore.ts`). Move it to an httpOnly, Secure, SameSite cookie (with CSRF protection) and add short-lived access tokens with refresh before production.
 - Rate limiter storage is in memory. Use a shared store (e.g. Redis) if more than one API instance runs, and enable Express `trust proxy` behind a reverse proxy.

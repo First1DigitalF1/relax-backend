@@ -25,6 +25,7 @@ npm run db:start            # start PostgreSQL (terminal 1)
 npm run dev                 # build + start API (terminal 2)
 npm run typecheck           # tsc --noEmit (src, prisma, scripts)
 npm run test:smoke          # end-to-end checks against the running API (login limiter: max ~2 runs/minute)
+npm run seed:parity         # exact seed values vs API (only on a freshly seeded DB, before admin edits)
 npm run admin:set-password  # change an admin password: hidden prompt, or NEW_ADMIN_PASSWORD env; never printed
 npm run db:stop             # stop PostgreSQL from another terminal
 ```
@@ -42,6 +43,8 @@ npm run db:stop             # stop PostgreSQL from another terminal
 - **Success bodies:** plain JSON matching the frontend types in `frontend/src/types/domain.ts`, with extra fields allowed. Paginated lists return `{ items, total, page, pageSize, totalPages }`. Small reference tables (cities, branches) return plain arrays.
 - **Bilingual data:** `<field>Ar` is required and `<field>En` is nullable. Responses expose both, and clients fall back to Arabic. Enum values are English codes, never Arabic strings.
 - **Database naming:** snake_case tables and columns via `@@map`/`@map`. Timestamps are `timestamptz`, stored in UTC. Business timezone is `Asia/Riyadh`. Appointments are a local date plus `HH:mm`.
+- **Catalog lifecycle:** services, add-ons, highlights, categories and packages are archived by setting `active = false`. They are **never hard-deleted through the API**, and deletion is forbidden once orders reference them. Anonymous callers see active rows only; admins see all.
+- **Rating cache:** `rating` and `reviewsCount` on services stay a seeded, non-writable cache until the reviews module recomputes them.
 - **Seeds:** idempotent (upserts). Reuse frontend mock ids (e.g. `city-riyadh`) while the frontend is migrating.
 
 ## Money (the server is the source of truth)

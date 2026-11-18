@@ -166,22 +166,41 @@ await check('money with >2 decimals rejected; 2 decimals round-trips', async () 
 // ───────────── W1: services ─────────────
 const mockServices = JSON.parse(readFileSync(new URL('../prisma/seed-data/services.json', import.meta.url), 'utf8'));
 
-await check('public GET /services matches the frontend mock exactly (Arabic, add-ons, categories, order)', async () => {
+/**
+ * CONTRACT check: shape and types, not exact values, so admins can edit seeded services without breaking smoke.
+ * Exact seed values are checked by `npm run seed:parity` (fresh databases only).
+ */
+const hasArabic = (v) => typeof v === 'string' && /[؀-ۿ]/.test(v) && v.trim().length > 0;
+const typeOf = (v) => (Array.isArray(v) ? 'array' : typeof v);
+
+await check('public GET /services honours the SpaService contract (ids, fields, types, Arabic, add-ons)', async () => {
   const { status, json } = await call('GET', '/services');
   assert.equal(status, 200);
-  const seeded = json.filter((s) => s.id.startsWith('srv-'));
-  assert.deepEqual(seeded.map((s) => s.id), mockServices.map((s) => s.id));
-  for (const [i, mock] of mockServices.entries()) {
-    const { categoryId, categoryEn, ...shape } = seeded[i];
-    assert.deepEqual(shape, mock, `mismatch for ${mock.id}`);
-    assert.ok(categoryId.startsWith('cat-'));
-    assert.equal(typeof categoryEn, 'string');
+  assert.ok(json.every((s) => s.active === true), 'anonymous list must only contain active services');
+  const byId = new Map(json.map((s) => [s.id, s]));
+  // Seeded ids that are still active keep seed order.
+  const seededIds = json.filter((s) => s.id.startsWith('srv-')).map((s) => s.id);
+  assert.deepEqual(seededIds, mockServices.map((m) => m.id).filter((id) => byId.has(id)));
+  for (const mock of mockServices) {
+    const s = byId.get(mock.id);
+    if (!s) continue; // deactivated by an admin
+    for (const [key, value] of Object.entries(mock)) {
+      if (key === 'originalPrice') continue; // optional: present only when set
+      assert.ok(key in s, `${mock.id}.${key} missing`);
+      assert.equal(typeOf(s[key]), typeOf(value), `${mock.id}.${key} type`);
+    }
+    if ('originalPrice' in s) assert.equal(typeof s.originalPrice, 'number');
+    for (const key of ['nameAr', 'category', 'shortDescription', 'description']) assert.ok(hasArabic(s[key]), `${mock.id}.${key} Arabic`);
+    assert.ok(s.benefits.every(hasArabic) && s.includes.every(hasArabic), `${mock.id} highlights Arabic`);
+    assert.equal(typeof s.categoryId, 'string');
+    // Add-ons: same ids as the seed (read-only this slice) and the mock add-on shape.
+    assert.deepEqual(s.addons.map((a) => a.id), mock.addons.map((a) => a.id), `${mock.id} add-on ids`);
+    for (const a of s.addons) {
+      assert.deepEqual(Object.keys(a).sort(), ['descriptionAr', 'durationMinutes', 'id', 'nameAr', 'price']);
+      assert.ok(hasArabic(a.nameAr) && hasArabic(a.descriptionAr));
+      assert.ok(typeof a.price === 'number' && Number.isInteger(a.durationMinutes));
+    }
   }
-  const srv1 = seeded[0];
-  assert.equal(srv1.category, 'الحمام الملكي');
-  assert.deepEqual(srv1.addons.map((a) => [a.id, a.price, a.durationMinutes]), [['add-1', 75, 15], ['add-2', 55, 15]]);
-  assert.deepEqual(seeded.find((s) => s.id === 'srv-7').addons, []);
-  assert.ok(json.every((s) => s.active), 'anonymous list must only contain active services');
 });
 
 const SMOKE_SLUG = 'zz-smoke-service';
@@ -240,6 +259,20 @@ await check('services: unknown field 400, >2 decimals 400, unknown id 404, unkno
   const dupSlug = await call('PATCH', `/services/${smokeServiceId}`, { token, body: { slug: 'moroccan-royal-bath' } });
   assert.equal(dupSlug.status, 409);
   assert.equal(dupSlug.json.error.code, 'SERVICE_SLUG_TAKEN');
+});
+
+await check('GET /service-categories: public sees active only, admin token sees all; Arabic names', async () => {
+  const pub = await call('GET', '/service-categories');
+  const admin = await call('GET', '/service-categories', { token });
+  assert.equal(pub.status, 200);
+  assert.equal(admin.status, 200);
+  assert.ok(pub.json.every((c) => c.active === true));
+  assert.ok(admin.json.length >= pub.json.length);
+  for (const c of admin.json) {
+    assert.deepEqual(Object.keys(c).sort(), ['active', 'id', 'nameAr', 'nameEn', 'slug', 'sortOrder']);
+    assert.ok(hasArabic(c.nameAr));
+  }
+  assert.ok(pub.json.some((c) => c.id === 'cat-royal-bath' && c.nameAr === 'الحمام الملكي'));
 });
 
 /** HS256 JWT signed with the API secret, to exercise role checks without a STAFF account. */

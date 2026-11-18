@@ -140,6 +140,9 @@ function toServiceDto(s: ServiceWithRelations): ServiceDto {
       durationMinutes: a.durationMinutes,
       descriptionAr: a.descriptionAr,
     })),
+    shortDescriptionEn: s.shortDescriptionEn,
+    descriptionEn: s.descriptionEn,
+    sortOrder: s.sortOrder,
   };
   // Same shape as the mock: the key is absent (not null) when there is no strike-through price.
   if (s.originalPrice !== null) dto.originalPrice = moneyToApi(s.originalPrice);

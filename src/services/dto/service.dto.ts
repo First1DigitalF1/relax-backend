@@ -132,4 +132,8 @@ export class ServiceDto {
   @ApiProperty({ description: 'Cached marketing value' }) reviewsCount!: number;
   @ApiProperty() accentColor!: string;
   @ApiProperty({ type: [ServiceAddonDto] }) addons!: ServiceAddonDto[];
+  // Additive (not in the mock shape), used by the admin edit form:
+  @ApiProperty({ type: String, nullable: true }) shortDescriptionEn!: string | null;
+  @ApiProperty({ type: String, nullable: true }) descriptionEn!: string | null;
+  @ApiProperty() sortOrder!: number;
 }
