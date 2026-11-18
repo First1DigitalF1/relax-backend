@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
 import { IsBoolean, IsInt, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { Trim } from '../../common/validation.js';
+import { ServiceHighlightDto } from './service-highlight.dto.js';
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
@@ -136,4 +137,9 @@ export class ServiceDto {
   @ApiProperty({ type: String, nullable: true }) shortDescriptionEn!: string | null;
   @ApiProperty({ type: String, nullable: true }) descriptionEn!: string | null;
   @ApiProperty() sortOrder!: number;
+  @ApiProperty({
+    type: [ServiceHighlightDto],
+    description: 'Benefits + includes with textEn, ordered by kind then sortOrder. Public: active only; admin token: all.',
+  })
+  highlights!: ServiceHighlightDto[];
 }

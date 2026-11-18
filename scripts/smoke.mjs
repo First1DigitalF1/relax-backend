@@ -261,6 +261,108 @@ await check('services: unknown field 400, >2 decimals 400, unknown id 404, unkno
   assert.equal(dupSlug.json.error.code, 'SERVICE_SLUG_TAKEN');
 });
 
+// ───────────── W1 S3A: service highlights (benefits / includes) ─────────────
+// All writes go to the inactive test service, never to seeded services.
+const hl = (path = '') => `/services/${smokeServiceId}/highlights${path}`;
+const stamp = Date.now();
+let benefitId;
+let includeId;
+
+await check('admin creates a BENEFIT (trimmed, empty textEn -> null) and an INCLUDE (with textEn)', async () => {
+  const b = await call('POST', hl(), { token, body: { kind: 'BENEFIT', textAr: `  فائدة اختبار ${stamp}  `, textEn: '' } });
+  assert.equal(b.status, 201);
+  assert.equal(b.json.kind, 'BENEFIT');
+  assert.equal(b.json.textAr, `فائدة اختبار ${stamp}`);
+  assert.equal(b.json.textEn, null);
+  assert.equal(b.json.active, true);
+  benefitId = b.json.id;
+  const i = await call('POST', hl(), { token, body: { kind: 'INCLUDE', textAr: `محتوى اختبار ${stamp}`, textEn: `Test kit item ${stamp}` } });
+  assert.equal(i.status, 201);
+  assert.equal(i.json.kind, 'INCLUDE');
+  assert.equal(i.json.textEn, `Test kit item ${stamp}`);
+  includeId = i.json.id;
+});
+
+await check('admin updates both kinds; kind is immutable (400)', async () => {
+  const b = await call('PATCH', hl(`/${benefitId}`), { token, body: { textAr: `فائدة معدلة ${stamp}`, textEn: `Edited benefit ${stamp}` } });
+  assert.equal(b.status, 200);
+  assert.equal(b.json.textAr, `فائدة معدلة ${stamp}`);
+  assert.equal(b.json.textEn, `Edited benefit ${stamp}`);
+  const i = await call('PATCH', hl(`/${includeId}`), { token, body: { textEn: null, sortOrder: 7 } });
+  assert.equal(i.status, 200);
+  assert.equal(i.json.textEn, null);
+  assert.equal(i.json.sortOrder, 7);
+  const kind = await call('PATCH', hl(`/${benefitId}`), { token, body: { kind: 'INCLUDE' } });
+  assert.equal(kind.status, 400);
+});
+
+await check('reorder: full id list sets 1..n; partial list -> 400 HIGHLIGHT_ORDER_MISMATCH', async () => {
+  const svc = await call('GET', `/services/${smokeServiceId}`, { token });
+  const ids = svc.json.highlights.filter((h) => h.kind === 'BENEFIT').map((h) => h.id).reverse();
+  const ok = await call('PUT', hl('/order'), { token, body: { kind: 'BENEFIT', ids } });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.json.map((h) => [h.id, h.sortOrder]), ids.map((id, n) => [id, n + 1]));
+  const bad = await call('PUT', hl('/order'), { token, body: { kind: 'BENEFIT', ids: [ids[0]].concat(ids.length > 1 ? [] : ['nope']) } });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.json.error.code, 'HIGHLIGHT_ORDER_MISMATCH');
+});
+
+await check('highlight validation: invalid kind, missing/blank Arabic text -> 400 with field codes', async () => {
+  const kind = await call('POST', hl(), { token, body: { kind: 'FEATURE', textAr: 'نص' } });
+  assert.equal(kind.status, 400);
+  assert.deepEqual(kind.json.error.details.fields, [{ field: 'kind', errors: ['isIn'] }]);
+  const missing = await call('POST', hl(), { token, body: { kind: 'BENEFIT' } });
+  assert.equal(missing.status, 400);
+  assert.equal(missing.json.error.details.fields[0].field, 'textAr');
+  const blank = await call('POST', hl(), { token, body: { kind: 'BENEFIT', textAr: '   ' } });
+  assert.equal(blank.status, 400);
+  assert.deepEqual(blank.json.error.details.fields, [{ field: 'textAr', errors: ['minLength'] }]);
+});
+
+await check('unknown service -> 404 SERVICE_NOT_FOUND; unknown or foreign highlight -> 404 HIGHLIGHT_NOT_FOUND', async () => {
+  const svc = await call('POST', '/services/nope/highlights', { token, body: { kind: 'BENEFIT', textAr: 'نص' } });
+  assert.equal(svc.status, 404);
+  assert.equal(svc.json.error.code, 'SERVICE_NOT_FOUND');
+  const missing = await call('PATCH', hl('/nope'), { token, body: { active: false } });
+  assert.equal(missing.status, 404);
+  assert.equal(missing.json.error.code, 'HIGHLIGHT_NOT_FOUND');
+  const foreign = await call('PATCH', hl('/srv-1-benefit-1'), { token, body: { active: false } });
+  assert.equal(foreign.status, 404, 'a seeded highlight of another service must not be reachable here');
+});
+
+await check('deactivated highlight is hidden from public details, still visible to admin; no DELETE route', async () => {
+  const off = await call('PATCH', hl(`/${benefitId}`), { token, body: { active: false } });
+  assert.equal(off.status, 200);
+  assert.equal(off.json.active, false);
+  const del = await call('DELETE', hl(`/${benefitId}`), { token });
+  assert.equal(del.status, 404, 'hard delete is not exposed');
+  // Briefly make the test service public to check what anonymous callers see; always switch it back.
+  await call('PATCH', `/services/${smokeServiceId}`, { token, body: { active: true } });
+  try {
+    const pub = await call('GET', `/services/${smokeServiceId}`);
+    assert.equal(pub.status, 200);
+    assert.equal(pub.json.benefits.includes(`فائدة معدلة ${stamp}`), false);
+    assert.ok(pub.json.includes.includes(`محتوى اختبار ${stamp}`));
+    assert.ok(pub.json.highlights.every((h) => h.active === true));
+    assert.equal(pub.json.highlights.some((h) => h.id === benefitId), false);
+    assert.ok(pub.json.benefits.every((t) => typeof t === 'string') && pub.json.includes.every((t) => typeof t === 'string'));
+  } finally {
+    await call('PATCH', `/services/${smokeServiceId}`, { token, body: { active: false } });
+  }
+  const admin = await call('GET', `/services/${smokeServiceId}`, { token });
+  assert.equal(admin.json.active, false);
+  assert.ok(admin.json.highlights.some((h) => h.id === benefitId && h.active === false));
+});
+
+await check('public highlights[] is additive: textAr/textEn per item, benefits/includes unchanged', async () => {
+  const { json } = await call('GET', '/services/srv-1');
+  assert.deepEqual(json.benefits, json.highlights.filter((h) => h.kind === 'BENEFIT').map((h) => h.textAr));
+  assert.deepEqual(json.includes, json.highlights.filter((h) => h.kind === 'INCLUDE').map((h) => h.textAr));
+  for (const h of json.highlights) {
+    assert.deepEqual(Object.keys(h).sort(), ['active', 'id', 'kind', 'serviceId', 'sortOrder', 'textAr', 'textEn']);
+  }
+});
+
 await check('GET /service-categories: public sees active only, admin token sees all; Arabic names', async () => {
   const pub = await call('GET', '/service-categories');
   const admin = await call('GET', '/service-categories', { token });

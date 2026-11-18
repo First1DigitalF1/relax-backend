@@ -71,6 +71,19 @@
 - **`/services` response:** gains additive `shortDescriptionEn`, `descriptionEn` and `sortOrder`, so the admin edit form can prefill them. The mock shape is unchanged.
 - **Verified:** `npm run typecheck` and `npm run build` (exit 0). After a restart from a fresh `dist`, `npm run test:smoke` passed 22 checks. `npm run seed:parity` reported all 8 seeded services matching.
 
+### W1 Slice 3A: service benefits & includes management (2026-11-18)
+- **Admin endpoints** (role ADMIN; uses the existing `service_highlights` table, no schema change):
+  - `POST /api/v1/services/:serviceId/highlights` with `{ kind: BENEFIT|INCLUDE, textAr, textEn?, sortOrder?, active? }` → 201. Default `sortOrder` places the item after the last one of the same kind.
+  - `PATCH /api/v1/services/:serviceId/highlights/:id` with `{ textAr?, textEn?, sortOrder?, active? }`. **Deactivate = `{ active: false }`.** `kind` cannot change (400).
+  - `PUT /api/v1/services/:serviceId/highlights/order` with `{ kind, ids[] }`. `ids` must be exactly that kind's highlights; they get `sortOrder` 1..n atomically. Otherwise 400 `HIGHLIGHT_ORDER_MISMATCH`.
+  - **No DELETE:** highlights are never hard-deleted.
+- **Error codes:** `SERVICE_NOT_FOUND` (404), `HIGHLIGHT_NOT_FOUND` (404, also for a highlight of another service), `HIGHLIGHT_ORDER_MISMATCH` (400), `VALIDATION_FAILED` (`kind` → `isIn`; `textAr` → `minLength` after trim).
+- **Public `GET /services`:**
+  - `benefits[]` / `includes[]` are unchanged: active-only Arabic strings, in `sortOrder`.
+  - New additive `highlights[]` (`id, serviceId, kind, textAr, textEn, sortOrder, active`) lets the storefront pick the language. Anonymous callers get active items only; an admin token gets all (for the management UI).
+- **Smoke test: 29 checks, single run, all passed.** The 7 new highlight checks write only to the inactive test service `zz-smoke-service`, never to seeded services. The public-exclusion check activates that service for a moment and always switches it back (`finally`). Each run leaves two smoke highlights on that test service (one inactive).
+- **Not covered:** categories, add-ons and packages stay read-only.
+
 ## Before production (must do)
 - **The JWT is stored in localStorage** (`frontend/src/stores/authStore.ts`). Move it to an httpOnly, Secure, SameSite cookie (with CSRF protection) and add short-lived access tokens with refresh before production.
 - Rate limiter storage is in memory. Use a shared store (e.g. Redis) if more than one API instance runs, and enable Express `trust proxy` behind a reverse proxy.

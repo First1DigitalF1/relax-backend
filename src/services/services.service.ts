@@ -7,11 +7,13 @@ import { optionalText, rejectNullFields } from '../common/validation.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { CreateServiceDto, ServiceDto, UpdateServiceDto } from './dto/service.dto.js';
+import { toHighlightDto } from './service-highlights.service.js';
 
 const serviceInclude = {
   category: true,
   addons: { where: { active: true }, orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] },
-  highlights: { where: { active: true }, orderBy: [{ kind: 'asc' }, { sortOrder: 'asc' }] },
+  // All highlights are loaded; toServiceDto filters inactive ones for non-admin callers.
+  highlights: { orderBy: [{ kind: 'asc' }, { sortOrder: 'asc' }, { id: 'asc' }] },
 } satisfies Prisma.ServiceInclude;
 
 type ServiceWithRelations = Prisma.ServiceGetPayload<{ include: typeof serviceInclude }>;
@@ -29,7 +31,7 @@ export class ServicesService {
       include: serviceInclude,
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
     });
-    return services.map(toServiceDto);
+    return services.map((s) => toServiceDto(s, canSeeInactive(user)));
   }
 
   async get(id: string, user?: AuthUser): Promise<ServiceDto> {
@@ -37,7 +39,7 @@ export class ServicesService {
     if (!service || (!service.active && !canSeeInactive(user))) {
       throw new AppException(ErrorCode.SERVICE_NOT_FOUND, HttpStatus.NOT_FOUND);
     }
-    return toServiceDto(service);
+    return toServiceDto(service, canSeeInactive(user));
   }
 
   async create(dto: CreateServiceDto): Promise<ServiceDto> {
@@ -63,7 +65,7 @@ export class ServicesService {
       },
       include: serviceInclude,
     });
-    return toServiceDto(service);
+    return toServiceDto(service, true);
   }
 
   async update(id: string, dto: UpdateServiceDto): Promise<ServiceDto> {
@@ -99,7 +101,7 @@ export class ServicesService {
       },
       include: serviceInclude,
     });
-    return toServiceDto(service);
+    return toServiceDto(service, true);
   }
 
   private async assertCategory(categoryId: string): Promise<void> {
@@ -113,7 +115,14 @@ export class ServicesService {
   }
 }
 
-function toServiceDto(s: ServiceWithRelations): ServiceDto {
+/**
+ * `benefits` / `includes` (mock contract) are always active-only Arabic strings.
+ * The additive `highlights` list carries textEn for the storefront's language choice; it is active-only
+ * for the public and includes inactive rows for admins (for the management UI).
+ */
+export function toServiceDto(s: ServiceWithRelations, includeInactive: boolean): ServiceDto {
+  const activeHighlights = s.highlights.filter((h) => h.active);
+  const visibleHighlights = includeInactive ? s.highlights : activeHighlights;
   const dto: ServiceDto = {
     id: s.id,
     slug: s.slug,
@@ -126,8 +135,8 @@ function toServiceDto(s: ServiceWithRelations): ServiceDto {
     durationMinutes: s.durationMinutes,
     shortDescription: s.shortDescriptionAr,
     description: s.descriptionAr,
-    benefits: s.highlights.filter((h) => h.kind === 'BENEFIT').map((h) => h.textAr),
-    includes: s.highlights.filter((h) => h.kind === 'INCLUDE').map((h) => h.textAr),
+    benefits: activeHighlights.filter((h) => h.kind === 'BENEFIT').map((h) => h.textAr),
+    includes: activeHighlights.filter((h) => h.kind === 'INCLUDE').map((h) => h.textAr),
     popular: s.popular,
     active: s.active,
     rating: Number(s.rating.toFixed(2)),
@@ -143,6 +152,7 @@ function toServiceDto(s: ServiceWithRelations): ServiceDto {
     shortDescriptionEn: s.shortDescriptionEn,
     descriptionEn: s.descriptionEn,
     sortOrder: s.sortOrder,
+    highlights: visibleHighlights.map(toHighlightDto),
   };
   // Same shape as the mock: the key is absent (not null) when there is no strike-through price.
   if (s.originalPrice !== null) dto.originalPrice = moneyToApi(s.originalPrice);
