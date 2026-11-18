@@ -50,6 +50,7 @@ async function main(): Promise<void> {
   }
 
   await seedServices();
+  await seedPackages();
 
   const email = process.env.SEED_ADMIN_EMAIL?.trim().toLowerCase();
   const password = process.env.SEED_ADMIN_PASSWORD;
@@ -168,6 +169,62 @@ async function seedServices(): Promise<void> {
   console.log(
     `[seed] service_categories=${await prisma.serviceCategory.count()} services=${await prisma.service.count()} ` +
       `addons=${await prisma.serviceAddon.count()} highlights=${await prisma.serviceHighlight.count()}`,
+  );
+}
+
+// ───────────── W1 S5: packages ─────────────
+// Exported verbatim from frontend `src/data/packages.ts` (same ids, slugs, prices, durations, Arabic text, order).
+// Not stored: `savings` (derived from originalPrice - price) and `serviceNames` (always read from current services).
+
+interface MockPackage {
+  id: string;
+  slug: string;
+  nameAr: string;
+  nameEn: string;
+  price: number;
+  originalPrice?: number;
+  durationMinutes: number;
+  serviceIds: string[];
+  description: string;
+  badgeText?: string;
+  active: boolean;
+  featured: boolean;
+}
+
+async function seedPackages(): Promise<void> {
+  const mock = JSON.parse(
+    readFileSync(fileURLToPath(new URL('./seed-data/packages.json', import.meta.url)), 'utf8'),
+  ) as MockPackage[];
+
+  for (const [i, p] of mock.entries()) {
+    await prisma.servicePackage.upsert({
+      where: { id: p.id },
+      update: {},
+      create: {
+        id: p.id,
+        slug: p.slug,
+        nameAr: p.nameAr,
+        nameEn: p.nameEn || null,
+        descriptionAr: p.description,
+        badgeAr: p.badgeText || null,
+        price: p.price,
+        originalPrice: p.originalPrice ?? null,
+        durationMinutes: p.durationMinutes,
+        featured: p.featured,
+        active: p.active,
+        sortOrder: i + 1,
+      },
+    });
+    for (const [j, serviceId] of p.serviceIds.entries()) {
+      await prisma.servicePackageItem.upsert({
+        where: { packageId_serviceId: { packageId: p.id, serviceId } },
+        update: {},
+        create: { id: `${p.id}-item-${j + 1}`, packageId: p.id, serviceId, sortOrder: j + 1 },
+      });
+    }
+  }
+  console.log(
+    `[seed] service_packages=${await prisma.servicePackage.count()} package_items=${await prisma.servicePackageItem.count()}`,
   );
 }
 

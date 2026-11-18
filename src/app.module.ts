@@ -10,6 +10,7 @@ import { AllExceptionsFilter } from './common/http-exception.filter.js';
 import { throttlerOptions } from './common/rate-limit.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { ServicesModule } from './services/services.module.js';
+import { PackagesModule } from './packages/packages.module.js';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { ServicesModule } from './services/services.module.js';
     CitiesModule,
     BranchesModule,
     ServicesModule,
+    PackagesModule,
   ],
   providers: [
     { provide: APP_FILTER, useClass: AllExceptionsFilter },

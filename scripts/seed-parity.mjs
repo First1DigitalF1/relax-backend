@@ -26,8 +26,32 @@ for (const [i, mock] of mockServices.entries()) {
     console.log(`  FAIL ${mock.id}: ${err.message.split('\n')[0]}`);
   }
 }
-if (failures) {
-  console.log(`\n${failures} service(s) differ from the seed (expected only on a fresh database).`);
+// ── Packages (W1 S5A) ──
+// Exact compare on the mock keys, except `serviceNames`: by design (D6) the API returns the CURRENT service names,
+// so they are compared to the services API instead of the mock's copied strings (pkg-1 had a stale srv-8 name).
+const mockPackages = JSON.parse(readFileSync(new URL('../prisma/seed-data/packages.json', import.meta.url), 'utf8'));
+const pkgRes = await fetch(`${base}/packages`);
+assert.equal(pkgRes.status, 200);
+const packages = (await pkgRes.json()).filter((p) => p.id.startsWith('pkg-'));
+const nameById = new Map(services.map((s) => [s.id, s.nameAr]));
+let pkgFailures = 0;
+for (const mock of mockPackages) {
+  const actual = packages.find((p) => p.id === mock.id);
+  try {
+    assert.ok(actual, 'not in the public list');
+    const { serviceNames: _mockNames, ...expected } = mock;
+    const got = Object.fromEntries(Object.keys(expected).map((k) => [k, actual[k]]));
+    assert.deepEqual(got, expected);
+    assert.deepEqual(actual.serviceNames, actual.serviceIds.map((id) => nameById.get(id)));
+    console.log(`  ok  ${mock.id} ${mock.slug}`);
+  } catch (err) {
+    pkgFailures += 1;
+    console.log(`  FAIL ${mock.id}: ${err.message.split('\n')[0]}`);
+  }
+}
+
+if (failures || pkgFailures) {
+  console.log(`\n${failures} service(s) and ${pkgFailures} package(s) differ from the seed (expected only on a fresh database).`);
   process.exit(1);
 }
-console.log(`\nAll ${mockServices.length} seeded services match the seed source exactly.`);
+console.log(`\nAll ${mockServices.length} seeded services and ${mockPackages.length} packages match the seed source exactly.`);

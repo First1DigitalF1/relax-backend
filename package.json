@@ -19,7 +19,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:smoke": "node --env-file=.env scripts/smoke.mjs",
     "admin:set-password": "tsx scripts/set-admin-password.ts",
-    "seed:parity": "node --env-file=.env scripts/seed-parity.mjs"
+    "seed:parity": "node --env-file=.env scripts/seed-parity.mjs",
+    "test:packages": "tsx scripts/package-mapper.test.ts"
   },
   "dependencies": {
     "@nestjs/common": "^12.5.1",

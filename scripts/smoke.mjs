@@ -641,6 +641,76 @@ await check('categories: no DELETE route; write routes need ADMIN (401 anonymous
   }
 });
 
+// ───────────── W1 S5A: packages (read only) ─────────────
+const mockPackages = JSON.parse(readFileSync(new URL('../prisma/seed-data/packages.json', import.meta.url), 'utf8'));
+const PKG_KEYS = ['id', 'slug', 'nameAr', 'nameEn', 'price', 'savings', 'durationMinutes', 'serviceIds', 'serviceNames',
+  'description', 'badgeText', 'active', 'featured'];
+
+await check('public GET /packages: seeded ids in seed order, SpaPackage contract, derived savings, current service names', async () => {
+  const [pub, svcs] = await Promise.all([call('GET', '/packages'), call('GET', '/services', { token })]);
+  assert.equal(pub.status, 200);
+  const nameById = new Map(svcs.json.map((s) => [s.id, s.nameAr]));
+  const seededIds = pub.json.filter((p) => p.id.startsWith('pkg-')).map((p) => p.id);
+  assert.deepEqual(seededIds, mockPackages.map((m) => m.id).filter((id) => seededIds.includes(id)));
+  assert.ok(seededIds.length === 3, 'all three seeded packages are public in the current data');
+  for (const p of pub.json) {
+    for (const key of PKG_KEYS) assert.ok(key in p, `${p.id}.${key}`);
+    assert.equal('services' in p, false, 'admin fields not public');
+    assert.ok(p.active === true);
+    assert.ok(hasArabic(p.nameAr) && hasArabic(p.description));
+    assert.deepEqual(p.serviceNames, p.serviceIds.map((id) => nameById.get(id)), 'names come from current services');
+    assert.equal(p.savings, 'originalPrice' in p ? Math.max(0, Math.round((p.originalPrice - p.price) * 100) / 100) : 0);
+  }
+  const pkg1 = pub.json.find((p) => p.id === 'pkg-1');
+  assert.deepEqual(pkg1.serviceIds, ['srv-2', 'srv-5', 'srv-8'], 'membership and order preserved');
+  assert.equal(pkg1.badgeText, 'الأكثر اختياراً');
+});
+
+await check('package detail by id and by slug; unknown -> 404 PACKAGE_NOT_FOUND; no write/DELETE routes', async () => {
+  const byId = await call('GET', '/packages/pkg-2');
+  const bySlug = await call('GET', '/packages/full-spa-day');
+  assert.equal(byId.status, 200);
+  assert.deepEqual(bySlug.json, byId.json);
+  const missing = await call('GET', '/packages/nope');
+  assert.equal(missing.status, 404);
+  assert.equal(missing.json.error.code, 'PACKAGE_NOT_FOUND');
+  for (const [method, path] of [['DELETE', '/packages/pkg-1'], ['POST', '/packages'], ['PATCH', '/packages/pkg-1'], ['PUT', '/packages/order']]) {
+    assert.equal((await call(method, path, { token, body: {} })).status, 404, `${method} ${path} must not exist in S5A`);
+  }
+});
+
+await check('admin GET /packages: all packages + services availability, totals, hasUnavailableServices', async () => {
+  const admin = await call('GET', '/packages', { token });
+  assert.equal(admin.status, 200);
+  const pkg1 = admin.json.find((p) => p.id === 'pkg-1');
+  assert.deepEqual(pkg1.services.map((s) => s.id), pkg1.serviceIds);
+  assert.equal(pkg1.servicesTotalPrice, Math.round(pkg1.services.reduce((a, s) => a + s.price, 0) * 100) / 100);
+  assert.equal(pkg1.servicesTotalDuration, pkg1.services.reduce((a, s) => a + s.durationMinutes, 0));
+  assert.equal(pkg1.durationMinutes, 120, 'admin-set duration, independent of services total');
+  assert.equal(pkg1.hasUnavailableServices, pkg1.services.some((s) => !s.available));
+});
+
+await check('package with an inactive service: hidden from visitors (list + detail), flagged for admin; service restored', async () => {
+  // srv-8 belongs to pkg-1. Deactivate briefly, always restore.
+  const before = await call('GET', '/services/srv-8', { token });
+  assert.equal(before.json.active, true, 'precondition: srv-8 active');
+  try {
+    assert.equal((await call('PATCH', '/services/srv-8', { token, body: { active: false } })).status, 200);
+    const pub = await call('GET', '/packages');
+    assert.equal(pub.json.some((p) => p.id === 'pkg-1'), false);
+    assert.ok(pub.json.some((p) => p.id === 'pkg-2'), 'other packages unaffected');
+    assert.equal((await call('GET', '/packages/relax-escape')).status, 404);
+    const admin = await call('GET', '/packages/pkg-1', { token });
+    assert.equal(admin.status, 200);
+    assert.equal(admin.json.hasUnavailableServices, true);
+    assert.deepEqual(admin.json.services.find((s) => s.id === 'srv-8'), { ...admin.json.services.find((s) => s.id === 'srv-8'), active: false, available: false });
+  } finally {
+    await call('PATCH', '/services/srv-8', { token, body: { active: true } });
+  }
+  assert.equal((await call('GET', '/services/srv-8', { token })).json.active, true, 'srv-8 restored');
+  assert.ok((await call('GET', '/packages')).json.some((p) => p.id === 'pkg-1'), 'pkg-1 public again');
+});
+
 /** HS256 JWT signed with the API secret, to exercise role checks without a STAFF account. */
 function signTestJwt(payload) {
   const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');

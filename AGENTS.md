@@ -26,6 +26,7 @@ npm run dev                 # build + start API (terminal 2)
 npm run typecheck           # tsc --noEmit (src, prisma, scripts)
 npm run test:smoke          # end-to-end checks against the running API (login limiter: max ~2 runs/minute)
 npm run seed:parity         # exact seed values vs API (only on a freshly seeded DB, before admin edits)
+npm run test:packages       # unit checks for package mapping/visibility (no DB needed)
 npm run admin:set-password  # change an admin password: hidden prompt, or NEW_ADMIN_PASSWORD env; never printed
 npm run db:stop             # stop PostgreSQL from another terminal
 ```
@@ -45,6 +46,7 @@ npm run db:stop             # stop PostgreSQL from another terminal
 - **Database naming:** snake_case tables and columns via `@@map`/`@map`. Timestamps are `timestamptz`, stored in UTC. Business timezone is `Asia/Riyadh`. Appointments are a local date plus `HH:mm`.
 - **Catalog lifecycle:** services, add-ons, highlights, categories and packages are archived by setting `active = false`. They are **never hard-deleted through the API**, and deletion is forbidden once orders reference them. Anonymous callers see active rows only; admins see all.
 - **Category rule:** an active service must belong to an active category. A category with active services cannot be deactivated (409 `CATEGORY_HAS_ACTIVE_SERVICES`), an active service cannot be placed in an inactive category (400 `CATEGORY_INACTIVE`), and public service reads also hide services whose category is inactive. Services are never reassigned implicitly.
+- **Package visibility:** visitors only see active packages whose services are all available (service active AND its category active). Package service names are always read from the current services, never stored. `savings` is derived, never stored.
 - **Rating cache:** `rating` and `reviewsCount` on services stay a seeded, non-writable cache until the reviews module recomputes them.
 - **Seeds:** idempotent (upserts). Reuse frontend mock ids (e.g. `city-riyadh`) while the frontend is migrating.
 

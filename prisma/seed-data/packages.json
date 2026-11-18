@@ -1,0 +1,72 @@
+[
+  {
+    "id": "pkg-1",
+    "slug": "relax-escape",
+    "nameAr": "هروب الاسترخاء",
+    "nameEn": "The Relax Escape",
+    "price": 499,
+    "originalPrice": 578,
+    "savings": 79,
+    "durationMinutes": 120,
+    "serviceIds": [
+      "srv-2",
+      "srv-5",
+      "srv-8"
+    ],
+    "serviceNames": [
+      "المساج السويدي الاسترخائي",
+      "فيشل النضارة والكولاجين",
+      "لمسة عطرية باللافندر"
+    ],
+    "description": "باقة مثالية لنهاية أسبوع هادئة تجمع بين الاسترخاء الجسدي وإشراقة الوجه في ساعتين متكاملتين.",
+    "badgeText": "الأكثر اختياراً",
+    "active": true,
+    "featured": true
+  },
+  {
+    "id": "pkg-2",
+    "slug": "full-spa-day",
+    "nameAr": "يوم السبا الكامل",
+    "nameEn": "Full Luxury Spa Day",
+    "price": 999,
+    "originalPrice": 1166,
+    "savings": 167,
+    "durationMinutes": 210,
+    "serviceIds": [
+      "srv-1",
+      "srv-6",
+      "srv-5"
+    ],
+    "serviceNames": [
+      "الحمام المغربي الملكي الفاخر",
+      "مساج الأحجار البركانية",
+      "فيشل النضارة والكولاجين"
+    ],
+    "description": "تحوّل منزلك إلى منتجع ملكي متكامل لمدة ثلاث ساعات ونصف من الدلال والعناية الشاملة.",
+    "badgeText": "وفر 167 ر.س",
+    "active": true,
+    "featured": true
+  },
+  {
+    "id": "pkg-3",
+    "slug": "royal-pamper",
+    "nameAr": "باقة الدلال الملكية",
+    "nameEn": "Royal Pamper Package",
+    "price": 699,
+    "originalPrice": 749,
+    "savings": 50,
+    "durationMinutes": 150,
+    "serviceIds": [
+      "srv-1",
+      "srv-2"
+    ],
+    "serviceNames": [
+      "الحمام المغربي الملكي الفاخر",
+      "المساج السويدي الاسترخائي"
+    ],
+    "description": "الثنائي الكلاسيكي المحبوب: حمام مغربي ملكي يليه مساج سويدي دافئ لتجديد كامل للجسد.",
+    "badgeText": "مناسبة للهدايا",
+    "active": true,
+    "featured": false
+  }
+]

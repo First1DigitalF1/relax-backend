@@ -126,6 +126,30 @@
   - Category checks write only to `zz-smoke-category` (left inactive) and `zz-smoke-service` (moved back to `cat-aromatherapy`, inactive). Reorder restores every category's original `sortOrder`.
   - After the run, the seeded categories were checked against the seed values: unchanged.
 
+### W1 Slice 5A: packages schema, seed and read API (2026-11-18)
+- **Pre-check:** no backend table or column references packages (no order/booking/payment tables exist yet). In the frontend, `pkg-*` ids appear only in `src/data/packages.ts`; mock orders/bookings contain no package lines. Ids are preserved by seeding explicit ids over the `cuid()` default, the same way as `srv-*`.
+- **Migration `w1_packages`** creates two new tables; existing tables are untouched (`prisma format` only re-aligned whitespace in the `Service` block):
+  - `service_packages`: `id, slug (unique), nameAr, nameEn?, descriptionAr, descriptionEn?, badgeAr?, badgeEn?, price Decimal(12,2), originalPrice Decimal(12,2)?, durationMinutes, featured, active, sortOrder, timestamps`.
+  - `service_package_items`: `id, packageId, serviceId, sortOrder`, one row per package/service pair. Both foreign keys `ON DELETE RESTRICT`; no names copied in.
+  - No validity, credits, quantities or images.
+- **Seed** (upsert-only) from `prisma/seed-data/packages.json`, exported verbatim from the frontend mock: `pkg-1..3` with the same slugs, Arabic names and descriptions, prices, original prices, durations, featured/active flags, service membership and order (item ids `pkg-N-item-M`). `badgeText` becomes `badgeAr`, including pkg-2's existing "وفر 167 ر.س" (kept as-is; D5 forbids generating prices into badges, but this is the existing text).
+- **API (read only; writes are S5B):**
+  - `GET /api/v1/packages` and `GET /api/v1/packages/:idOrSlug` (id or slug), both public.
+  - **Visitors:** the frontend `SpaPackage` contract: `id, slug, nameAr, nameEn, price, originalPrice?, savings, durationMinutes, serviceIds, serviceNames, description, badgeText, active, featured`, plus additive `descriptionEn, badgeEn, sortOrder`.
+  - **Admin token:** every package, plus `services[]` (`id, nameAr, nameEn, price, durationMinutes, active, categoryActive, available`), `servicesTotalPrice`, `servicesTotalDuration` and `hasUnavailableServices`.
+  - Unknown or hidden package: 404 `PACKAGE_NOT_FOUND`. No write or DELETE routes.
+- **Decisions applied:**
+  - **D1:** visitors only see active packages whose services are all available (service active and its category active). Admins see all. The services module was not changed.
+  - **D2:** `savings = max(0, originalPrice − price)`, or 0 without an original price. `originalPrice` is omitted when empty.
+  - **D4:** `durationMinutes` is the admin value; the services total is information only.
+  - **D5:** `badgeText` = `badgeAr` ('' when empty).
+  - **D6:** `serviceNames` are always the current service names.
+- **Intentional difference from the old mock:** pkg-1's third service name is now "مساج لافندر استرخائي" (the current `srv-8` name) instead of the mock's stale copy "لمسة عطرية باللافندر".
+- **Tests:**
+  - `npm run test:packages`: 8/8 unit checks on the pure mapper. These cover cases the API can't create yet: inactive package, active service in an inactive category, no original price, savings clamp, ordering, admin totals.
+  - Smoke, one run: **44/44**. The 4 new package checks cover the contract, current names, membership and order, detail by id and slug, 404, no write/DELETE routes, admin fields, and an inactive service hiding `pkg-1`. For that last check, seeded `srv-8` is deactivated for a moment and always restored.
+  - `npm run seed:parity`: **packages 3/3 exact**. Services still report `srv-7` (manual admin edits, known).
+
 ## Before production (must do)
 - **The JWT is stored in localStorage** (`frontend/src/stores/authStore.ts`). Move it to an httpOnly, Secure, SameSite cookie (with CSRF protection) and add short-lived access tokens with refresh before production.
 - Rate limiter storage is in memory. Use a shared store (e.g. Redis) if more than one API instance runs, and enable Express `trust proxy` behind a reverse proxy.
