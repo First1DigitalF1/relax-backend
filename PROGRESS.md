@@ -104,6 +104,28 @@
   - The add-on checks write only to `zz-smoke-service`. Each run leaves two smoke add-ons there, one inactive.
 - **`npm run seed:parity` currently reports `srv-7` as different.** That comes from manual admin edits in the UI (a new benefit "تحسين جودة النوم وتعزيز الاسترخاء" and reordered benefits/includes), plus a manually created service "مساج الورد الدمشقي". That is expected on a non-fresh database and was not caused by smoke. No seeded add-ons changed.
 
+### W1 Slice 4: service category management (2026-11-18)
+- **Schema:** none needed. `service_categories` has `slug`, `nameAr`, `nameEn?`, `sortOrder` and `active`. It has **no description columns**, so category descriptions are out of scope (adding them needs a migration and a decision). Category images are a separate media slice.
+- **Endpoints:**
+  - `GET /api/v1/service-categories`:
+    - Public: active categories only, same fields as before.
+    - Admin token: all categories (inactive included), adding `servicesCount` and `activeServicesCount`.
+  - `POST /api/v1/service-categories` (ADMIN) with `{ slug, nameAr, nameEn?, sortOrder?, active? }` → 201. Default order is after the last category.
+  - `PATCH /api/v1/service-categories/:id` (ADMIN), partial: names, slug, `sortOrder`, `active`.
+  - `PUT /api/v1/service-categories/order` (ADMIN) with `{ ids[] }`. The list must be exactly all category ids; they get `sortOrder` 1..n atomically.
+  - **No DELETE.**
+- **Error codes:** `CATEGORY_NOT_FOUND` (404), `CATEGORY_SLUG_TAKEN` (409), `CATEGORY_HAS_ACTIVE_SERVICES` (409, `details.activeServiceIds`), `CATEGORY_ORDER_MISMATCH` (400), `CATEGORY_INACTIVE` (400), `VALIDATION_FAILED`.
+- **Deactivation policy (an active service must belong to an active category):**
+  1. Deactivating a category that still has active services is **refused**, and the response lists those services. The admin must first deactivate them or move them to another category, explicitly.
+  2. Creating or updating a service so that it is active inside an inactive category is **refused** (400 `CATEGORY_INACTIVE`). Inactive services may stay in inactive categories.
+  3. As a safety net, public `GET /services` and `GET /services/:id` also hide any service whose category is inactive. Admins still see all services and categories.
+  4. Nothing cascades: services are never deleted, moved or changed when a category changes (the foreign key is `ON DELETE RESTRICT`).
+- **Smoke test: 40 checks.**
+  - **Run 1** failed at check 15 (services contract), before any S4 check ran. That S2 check still required each seeded service's add-on ids to equal the seed, which no longer holds since S3B made add-ons editable: an admin added two add-ons to `srv-7` through the UI.
+  - The assertion is now shape-only (exact ids stay in `npm run seed:parity`). **Run 2: 40/40 passed.**
+  - Category checks write only to `zz-smoke-category` (left inactive) and `zz-smoke-service` (moved back to `cat-aromatherapy`, inactive). Reorder restores every category's original `sortOrder`.
+  - After the run, the seeded categories were checked against the seed values: unchanged.
+
 ## Before production (must do)
 - **The JWT is stored in localStorage** (`frontend/src/stores/authStore.ts`). Move it to an httpOnly, Secure, SameSite cookie (with CSRF protection) and add short-lived access tokens with refresh before production.
 - Rate limiter storage is in memory. Use a shared store (e.g. Redis) if more than one API instance runs, and enable Express `trust proxy` behind a reverse proxy.

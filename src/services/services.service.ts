@@ -27,7 +27,8 @@ export class ServicesService {
 
   async list(user?: AuthUser): Promise<ServiceDto[]> {
     const services = await this.prisma.service.findMany({
-      where: canSeeInactive(user) ? undefined : { active: true },
+      // Public: the service AND its category must be active (never show a service under an inactive category).
+      where: canSeeInactive(user) ? undefined : { active: true, category: { active: true } },
       include: serviceInclude,
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
     });
@@ -36,14 +37,14 @@ export class ServicesService {
 
   async get(id: string, user?: AuthUser): Promise<ServiceDto> {
     const service = await this.prisma.service.findUnique({ where: { id }, include: serviceInclude });
-    if (!service || (!service.active && !canSeeInactive(user))) {
+    if (!service || (!canSeeInactive(user) && (!service.active || !service.category.active))) {
       throw new AppException(ErrorCode.SERVICE_NOT_FOUND, HttpStatus.NOT_FOUND);
     }
     return toServiceDto(service, canSeeInactive(user));
   }
 
   async create(dto: CreateServiceDto): Promise<ServiceDto> {
-    await this.assertCategory(dto.categoryId);
+    await this.assertCategory(dto.categoryId, dto.active ?? true);
     await this.assertSlugFree(dto.slug);
     const service = await this.prisma.service.create({
       data: {
@@ -75,7 +76,10 @@ export class ServicesService {
     ]);
     const existing = await this.prisma.service.findUnique({ where: { id } });
     if (!existing) throw new AppException(ErrorCode.SERVICE_NOT_FOUND, HttpStatus.NOT_FOUND);
-    if (dto.categoryId) await this.assertCategory(dto.categoryId);
+    if (dto.categoryId !== undefined || dto.active !== undefined) {
+      // Check the resulting state: an active service must end up in an active category.
+      await this.assertCategory(dto.categoryId ?? existing.categoryId, dto.active ?? existing.active);
+    }
     if (dto.slug && dto.slug !== existing.slug) await this.assertSlugFree(dto.slug);
 
     const service = await this.prisma.service.update({
@@ -104,9 +108,13 @@ export class ServicesService {
     return toServiceDto(service, true);
   }
 
-  private async assertCategory(categoryId: string): Promise<void> {
-    const exists = await this.prisma.serviceCategory.count({ where: { id: categoryId } });
-    if (!exists) throw new AppException(ErrorCode.CATEGORY_NOT_FOUND, HttpStatus.BAD_REQUEST);
+  /** Category must exist; an active service additionally needs an active category (400 CATEGORY_INACTIVE). */
+  private async assertCategory(categoryId: string, serviceActive: boolean): Promise<void> {
+    const category = await this.prisma.serviceCategory.findUnique({ where: { id: categoryId }, select: { active: true } });
+    if (!category) throw new AppException(ErrorCode.CATEGORY_NOT_FOUND, HttpStatus.BAD_REQUEST);
+    if (serviceActive && !category.active) {
+      throw new AppException(ErrorCode.CATEGORY_INACTIVE, HttpStatus.BAD_REQUEST);
+    }
   }
 
   private async assertSlugFree(slug: string): Promise<void> {

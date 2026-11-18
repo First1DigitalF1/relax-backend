@@ -1,34 +1,71 @@
-import { Controller, Get } from '@nestjs/common';
-import { ApiOkResponse, ApiProperty, ApiTags } from '@nestjs/swagger';
-import { CurrentUser, Public, type AuthUser } from '../auth/auth.decorators.js';
-import { ApiRateLimitError } from '../common/swagger.js';
-import { PrismaService } from '../prisma/prisma.service.js';
+import { Body, Controller, Get, Param, Patch, Post, Put } from '@nestjs/common';
+import { ApiConflictResponse, ApiCreatedResponse, ApiExtraModels, ApiOkResponse, ApiTags } from '@nestjs/swagger';
+import { CurrentUser, Public, Roles, type AuthUser } from '../auth/auth.decorators.js';
+import { ApiAuthErrors, ApiNotFoundError, ApiRateLimitError, ApiValidationError, ErrorResponseDto } from '../common/swagger.js';
+import {
+  CreateServiceCategoryDto,
+  ReorderServiceCategoriesDto,
+  ServiceCategoryAdminDto,
+  ServiceCategoryDto,
+  UpdateServiceCategoryDto,
+} from './dto/service-category.dto.js';
+import { ServiceCategoriesService } from './service-categories.service.js';
 
-export class ServiceCategoryDto {
-  @ApiProperty() id!: string;
-  @ApiProperty() slug!: string;
-  @ApiProperty() nameAr!: string;
-  @ApiProperty({ type: String, nullable: true }) nameEn!: string | null;
-  @ApiProperty() sortOrder!: number;
-  @ApiProperty() active!: boolean;
-}
-
-/** Read-only this slice (category management is W1 S5). */
+/**
+ * Service categories. Never deleted (no DELETE route); archive with PATCH `{ active: false }`,
+ * which is refused while the category still has active services.
+ */
 @ApiTags('service-categories')
+@ApiExtraModels(ServiceCategoryAdminDto)
 @Controller('service-categories')
 export class ServiceCategoriesController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly categories: ServiceCategoriesService) {}
 
-  /** Public: active categories only; an admin token also returns inactive ones. Small table, not paginated. */
+  /**
+   * Public: active categories only, public shape. Admin token: all categories (inactive included)
+   * plus `servicesCount` / `activeServicesCount`. Small table, not paginated.
+   */
   @Public()
   @Get()
-  @ApiOkResponse({ type: [ServiceCategoryDto] })
+  @ApiOkResponse({ type: [ServiceCategoryDto], description: 'Admin callers get ServiceCategoryAdminDto items' })
   @ApiRateLimitError()
-  list(@CurrentUser() user?: AuthUser): Promise<ServiceCategoryDto[]> {
-    return this.prisma.serviceCategory.findMany({
-      where: user?.role === 'ADMIN' ? undefined : { active: true },
-      select: { id: true, slug: true, nameAr: true, nameEn: true, sortOrder: true, active: true },
-      orderBy: [{ sortOrder: 'asc' }, { nameAr: 'asc' }],
-    });
+  list(@CurrentUser() user?: AuthUser): Promise<ServiceCategoryDto[] | ServiceCategoryAdminDto[]> {
+    return this.categories.list(user);
+  }
+
+  /** Errors: CATEGORY_SLUG_TAKEN (409). */
+  @Roles('ADMIN')
+  @Post()
+  @ApiCreatedResponse({ type: ServiceCategoryAdminDto })
+  @ApiValidationError()
+  @ApiConflictResponse({ type: ErrorResponseDto, description: 'CATEGORY_SLUG_TAKEN' })
+  @ApiAuthErrors()
+  create(@Body() dto: CreateServiceCategoryDto): Promise<ServiceCategoryAdminDto> {
+    return this.categories.create(dto);
+  }
+
+  /** Full order of all categories; `ids` must be exactly every category id (else 400 CATEGORY_ORDER_MISMATCH). */
+  @Roles('ADMIN')
+  @Put('order')
+  @ApiOkResponse({ type: [ServiceCategoryAdminDto] })
+  @ApiValidationError()
+  @ApiAuthErrors()
+  reorder(@Body() dto: ReorderServiceCategoriesDto): Promise<ServiceCategoryAdminDto[]> {
+    return this.categories.reorder(dto);
+  }
+
+  /** Partial update. Errors: CATEGORY_NOT_FOUND (404), CATEGORY_SLUG_TAKEN / CATEGORY_HAS_ACTIVE_SERVICES (409). */
+  @Roles('ADMIN')
+  @Patch(':id')
+  @ApiOkResponse({ type: ServiceCategoryAdminDto })
+  @ApiValidationError()
+  @ApiNotFoundError('CATEGORY_NOT_FOUND')
+  @ApiConflictResponse({
+    type: ErrorResponseDto,
+    description: 'CATEGORY_SLUG_TAKEN, or CATEGORY_HAS_ACTIVE_SERVICES (details: activeServiceCount, activeServiceIds)',
+  })
+  @ApiAuthErrors()
+  update(@Param('id') id: string, @Body() dto: UpdateServiceCategoryDto): Promise<ServiceCategoryAdminDto> {
+    return this.categories.update(id, dto);
   }
 }

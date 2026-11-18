@@ -193,8 +193,8 @@ await check('public GET /services honours the SpaService contract (ids, fields, 
     for (const key of ['nameAr', 'category', 'shortDescription', 'description']) assert.ok(hasArabic(s[key]), `${mock.id}.${key} Arabic`);
     assert.ok(s.benefits.every(hasArabic) && s.includes.every(hasArabic), `${mock.id} highlights Arabic`);
     assert.equal(typeof s.categoryId, 'string');
-    // Add-ons: same ids as the seed (read-only this slice) and the mock add-on shape.
-    assert.deepEqual(s.addons.map((a) => a.id), mock.addons.map((a) => a.id), `${mock.id} add-on ids`);
+    // Add-ons: the mock add-on shape. Ids are not compared: admins can add/reorder/deactivate add-ons since S3B
+    // (exact seeded add-on ids are checked by `npm run seed:parity` on fresh databases).
     for (const a of s.addons) {
       assert.deepEqual(Object.keys(a).sort(), ['descriptionAr', 'durationMinutes', 'id', 'nameAr', 'price']);
       assert.ok(hasArabic(a.nameAr) && hasArabic(a.descriptionAr));
@@ -492,11 +492,153 @@ await check('GET /service-categories: public sees active only, admin token sees 
   assert.equal(admin.status, 200);
   assert.ok(pub.json.every((c) => c.active === true));
   assert.ok(admin.json.length >= pub.json.length);
+  for (const c of pub.json) {
+    assert.deepEqual(Object.keys(c).sort(), ['active', 'id', 'nameAr', 'nameEn', 'slug', 'sortOrder'], 'public shape unchanged');
+  }
   for (const c of admin.json) {
-    assert.deepEqual(Object.keys(c).sort(), ['active', 'id', 'nameAr', 'nameEn', 'slug', 'sortOrder']);
+    // Admin shape = public fields + service counts (S4).
+    assert.deepEqual(Object.keys(c).sort(), ['active', 'activeServicesCount', 'id', 'nameAr', 'nameEn', 'servicesCount', 'slug', 'sortOrder']);
     assert.ok(hasArabic(c.nameAr));
   }
   assert.ok(pub.json.some((c) => c.id === 'cat-royal-bath' && c.nameAr === 'الحمام الملكي'));
+});
+
+// ───────────── W1 S4: service category management ─────────────
+// Writes go to one fixed test category (`zz-smoke-category`, left inactive) and the inactive test service.
+const SMOKE_CAT_SLUG = 'zz-smoke-category';
+let smokeCatId;
+
+await check('admin creates a category (201, trimmed, default order last) or 409 CATEGORY_SLUG_TAKEN if it exists', async () => {
+  const c = await call('POST', '/service-categories', {
+    token,
+    body: { slug: SMOKE_CAT_SLUG, nameAr: '  تصنيف اختبار  ', nameEn: '', active: false },
+  });
+  if (c.status === 201) {
+    assert.equal(c.json.nameAr, 'تصنيف اختبار');
+    assert.equal(c.json.nameEn, null);
+    assert.equal(c.json.servicesCount, 0);
+    console.log('      (created fresh)');
+  } else {
+    assert.equal(c.status, 409);
+    assert.equal(c.json.error.code, 'CATEGORY_SLUG_TAKEN');
+    console.log('      (already existed from a previous run)');
+  }
+  const admin = await call('GET', '/service-categories', { token });
+  smokeCatId = admin.json.find((x) => x.slug === SMOKE_CAT_SLUG)?.id;
+  assert.ok(smokeCatId);
+});
+
+await check('category update: names, slug change + revert; duplicate slug 409; validation 400; unknown id 404', async () => {
+  const u = await call('PATCH', `/service-categories/${smokeCatId}`, {
+    token,
+    body: { nameAr: `تصنيف معدل ${stamp}`, nameEn: `Edited ${stamp}`, slug: `${SMOKE_CAT_SLUG}-tmp` },
+  });
+  assert.equal(u.status, 200);
+  assert.equal(u.json.nameEn, `Edited ${stamp}`);
+  assert.equal(u.json.slug, `${SMOKE_CAT_SLUG}-tmp`);
+  const back = await call('PATCH', `/service-categories/${smokeCatId}`, { token, body: { slug: SMOKE_CAT_SLUG, nameEn: null } });
+  assert.equal(back.json.slug, SMOKE_CAT_SLUG);
+  assert.equal(back.json.nameEn, null);
+  const dupCreate = await call('POST', '/service-categories', { token, body: { slug: 'royal-bath', nameAr: 'مكرر' } });
+  assert.equal(dupCreate.status, 409);
+  assert.equal(dupCreate.json.error.code, 'CATEGORY_SLUG_TAKEN');
+  const dupPatch = await call('PATCH', `/service-categories/${smokeCatId}`, { token, body: { slug: 'royal-bath' } });
+  assert.equal(dupPatch.status, 409);
+  const badSlug = await call('POST', '/service-categories', { token, body: { slug: 'Bad Slug', nameAr: 'اسم' } });
+  assert.deepEqual(badSlug.json.error.details.fields, [{ field: 'slug', errors: ['matches'] }]);
+  const blank = await call('PATCH', `/service-categories/${smokeCatId}`, { token, body: { nameAr: '   ' } });
+  assert.deepEqual(blank.json.error.details.fields, [{ field: 'nameAr', errors: ['minLength'] }]);
+  const nullName = await call('PATCH', `/service-categories/${smokeCatId}`, { token, body: { nameAr: null } });
+  assert.equal(nullName.status, 400);
+  const unknownField = await call('PATCH', `/service-categories/${smokeCatId}`, { token, body: { servicesCount: 3 } });
+  assert.equal(unknownField.status, 400);
+  const missing = await call('PATCH', '/service-categories/nope', { token, body: { nameAr: 'اسم' } });
+  assert.equal(missing.status, 404);
+  assert.equal(missing.json.error.code, 'CATEGORY_NOT_FOUND');
+});
+
+await check('category reorder: full list sets 1..n (then every original sortOrder is restored); partial -> 400', async () => {
+  const before = (await call('GET', '/service-categories', { token })).json;
+  const ids = before.map((c) => c.id).reverse();
+  try {
+    const ok = await call('PUT', '/service-categories/order', { token, body: { ids } });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(ok.json.map((c) => [c.id, c.sortOrder]), ids.map((id, n) => [id, n + 1]));
+    const listed = (await call('GET', '/service-categories', { token })).json.map((c) => c.id);
+    assert.deepEqual(listed, ids, 'admin list follows the new order');
+    const bad = await call('PUT', '/service-categories/order', { token, body: { ids: ids.slice(1) } });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.json.error.code, 'CATEGORY_ORDER_MISMATCH');
+  } finally {
+    for (const c of before) await call('PATCH', `/service-categories/${c.id}`, { token, body: { sortOrder: c.sortOrder } });
+  }
+  const after = (await call('GET', '/service-categories', { token })).json;
+  assert.deepEqual(after.map((c) => [c.id, c.sortOrder]), before.map((c) => [c.id, c.sortOrder]), 'seeded sortOrder restored');
+});
+
+await check('deactivation policy: refuse while active services exist; no cascade, no reassignment; public/admin visibility', async () => {
+  // Move the inactive test service into the inactive test category (allowed: inactive service).
+  const moved = await call('PATCH', `/services/${smokeServiceId}`, { token, body: { categoryId: smokeCatId, active: false } });
+  assert.equal(moved.status, 200);
+  assert.equal(moved.json.categoryId, smokeCatId);
+  try {
+    // An active service cannot live in an inactive category.
+    const activateSvc = await call('PATCH', `/services/${smokeServiceId}`, { token, body: { active: true } });
+    assert.equal(activateSvc.status, 400);
+    assert.equal(activateSvc.json.error.code, 'CATEGORY_INACTIVE');
+    // Inactive category: hidden from public, visible to admin with counts.
+    assert.equal((await call('GET', '/service-categories')).json.some((c) => c.id === smokeCatId), false);
+    const adminCat = (await call('GET', '/service-categories', { token })).json.find((c) => c.id === smokeCatId);
+    assert.equal(adminCat.active, false);
+    assert.ok(adminCat.servicesCount >= 1);
+    assert.equal(adminCat.activeServicesCount, 0);
+    // Activate category, then service -> publicly visible under that category.
+    assert.equal((await call('PATCH', `/service-categories/${smokeCatId}`, { token, body: { active: true } })).status, 200);
+    assert.equal((await call('PATCH', `/services/${smokeServiceId}`, { token, body: { active: true } })).status, 200);
+    const pubSvc = await call('GET', `/services/${smokeServiceId}`);
+    assert.equal(pubSvc.status, 200);
+    assert.equal(pubSvc.json.categoryId, smokeCatId);
+    // Deactivating a category with active services is refused and lists them.
+    const refused = await call('PATCH', `/service-categories/${smokeCatId}`, { token, body: { active: false } });
+    assert.equal(refused.status, 409);
+    assert.equal(refused.json.error.code, 'CATEGORY_HAS_ACTIVE_SERVICES');
+    assert.ok(refused.json.error.details.activeServiceIds.includes(smokeServiceId));
+    // Deactivate the service first, then the category succeeds; the service is untouched (no cascade/reassignment).
+    assert.equal((await call('PATCH', `/services/${smokeServiceId}`, { token, body: { active: false } })).status, 200);
+    const off = await call('PATCH', `/service-categories/${smokeCatId}`, { token, body: { active: false } });
+    assert.equal(off.status, 200);
+    assert.equal(off.json.active, false);
+    const svcAfter = await call('GET', `/services/${smokeServiceId}`, { token });
+    assert.equal(svcAfter.status, 200);
+    assert.equal(svcAfter.json.categoryId, smokeCatId, 'service keeps its category');
+    assert.equal(svcAfter.json.category, adminCat.nameAr);
+    assert.equal((await call('GET', `/services/${smokeServiceId}`)).status, 404, 'hidden from public');
+  } finally {
+    // Restore: test service inactive in its original category; test category inactive.
+    await call('PATCH', `/services/${smokeServiceId}`, { token, body: { active: false } });
+    await call('PATCH', `/services/${smokeServiceId}`, { token, body: { categoryId: 'cat-aromatherapy' } });
+    await call('PATCH', `/service-categories/${smokeCatId}`, { token, body: { active: false } });
+  }
+  const restored = await call('GET', `/services/${smokeServiceId}`, { token });
+  assert.equal(restored.json.categoryId, 'cat-aromatherapy');
+  assert.equal(restored.json.active, false);
+});
+
+await check('categories: no DELETE route; write routes need ADMIN (401 anonymous, 403 staff)', async () => {
+  const del = await call('DELETE', `/service-categories/${smokeCatId}`, { token });
+  assert.equal(del.status, 404);
+  const anon = await call('POST', '/service-categories', { body: { slug: 'zz-anon', nameAr: 'اسم' } });
+  assert.equal(anon.status, 401);
+  const staff = await call('PATCH', `/service-categories/${smokeCatId}`, {
+    token: signTestJwt({ sub: 'smoke-staff', role: 'STAFF' }),
+    body: { nameAr: 'اسم' },
+  });
+  assert.equal(staff.status, 403);
+  // Seeded categories are all still active and seeded services still appear publicly.
+  const pubCats = (await call('GET', '/service-categories')).json.map((c) => c.id);
+  for (const id of ['cat-royal-bath', 'cat-therapeutic-massage', 'cat-maternity-care', 'cat-skin-care', 'cat-aromatherapy']) {
+    assert.ok(pubCats.includes(id), `${id} still public`);
+  }
 });
 
 /** HS256 JWT signed with the API secret, to exercise role checks without a STAFF account. */
