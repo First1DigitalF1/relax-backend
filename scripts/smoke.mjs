@@ -2,6 +2,7 @@
 // Usage: npm run test:smoke   (needs the DB and API running, and SEED_ADMIN_* in .env)
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 const base = `http://localhost:${process.env.PORT ?? 4000}/api/v1`;
 const results = [];
@@ -160,6 +161,85 @@ await check('money with >2 decimals rejected; 2 decimals round-trips', async () 
   assert.equal(ok.json.deliveryFee, 25.5);
   const back = await call('PATCH', '/cities/city-dammam', { token, body: { deliveryFee: 25 } });
   assert.equal(back.json.deliveryFee, 25);
+});
+
+// ───────────── W1: services ─────────────
+const mockServices = JSON.parse(readFileSync(new URL('../prisma/seed-data/services.json', import.meta.url), 'utf8'));
+
+await check('public GET /services matches the frontend mock exactly (Arabic, add-ons, categories, order)', async () => {
+  const { status, json } = await call('GET', '/services');
+  assert.equal(status, 200);
+  const seeded = json.filter((s) => s.id.startsWith('srv-'));
+  assert.deepEqual(seeded.map((s) => s.id), mockServices.map((s) => s.id));
+  for (const [i, mock] of mockServices.entries()) {
+    const { categoryId, categoryEn, ...shape } = seeded[i];
+    assert.deepEqual(shape, mock, `mismatch for ${mock.id}`);
+    assert.ok(categoryId.startsWith('cat-'));
+    assert.equal(typeof categoryEn, 'string');
+  }
+  const srv1 = seeded[0];
+  assert.equal(srv1.category, 'الحمام الملكي');
+  assert.deepEqual(srv1.addons.map((a) => [a.id, a.price, a.durationMinutes]), [['add-1', 75, 15], ['add-2', 55, 15]]);
+  assert.deepEqual(seeded.find((s) => s.id === 'srv-7').addons, []);
+  assert.ok(json.every((s) => s.active), 'anonymous list must only contain active services');
+});
+
+const SMOKE_SLUG = 'zz-smoke-service';
+let smokeServiceId;
+
+await check('admin create service (inactive, fixed slug) -> 201, or 409 SERVICE_SLUG_TAKEN if it exists', async () => {
+  const body = {
+    slug: SMOKE_SLUG, categoryId: 'cat-aromatherapy', nameAr: '  خدمة اختبار  ', shortDescriptionAr: 'وصف قصير',
+    descriptionAr: 'وصف كامل', price: 100.5, durationMinutes: 30, active: false,
+  };
+  const { status, json } = await call('POST', '/services', { token, body });
+  if (status === 201) {
+    assert.equal(json.nameAr, 'خدمة اختبار');
+    assert.equal(json.category, 'العلاج العطري');
+    assert.equal(json.price, 100.5);
+    assert.equal('originalPrice' in json, false);
+    assert.deepEqual(json.addons, []);
+    console.log('      (created fresh)');
+  } else {
+    assert.equal(status, 409);
+    assert.equal(json.error.code, 'SERVICE_SLUG_TAKEN');
+    console.log('      (already existed from a previous run)');
+  }
+  const adminList = await call('GET', '/services', { token });
+  smokeServiceId = adminList.json.find((s) => s.slug === SMOKE_SLUG)?.id;
+  assert.ok(smokeServiceId, 'admin list includes inactive services');
+  const publicList = await call('GET', '/services');
+  assert.equal(publicList.json.some((s) => s.slug === SMOKE_SLUG), false, 'inactive service hidden from public list');
+  const publicGet = await call('GET', `/services/${smokeServiceId}`);
+  assert.equal(publicGet.status, 404);
+});
+
+await check('admin PATCH service price round-trip (2 decimals) and originalPrice null', async () => {
+  const a = await call('PATCH', `/services/${smokeServiceId}`, { token, body: { price: 199.99, originalPrice: 250 } });
+  assert.equal(a.status, 200);
+  assert.equal(a.json.price, 199.99);
+  assert.equal(a.json.originalPrice, 250);
+  const b = await call('PATCH', `/services/${smokeServiceId}`, { token, body: { price: 100.5, originalPrice: null } });
+  assert.equal(b.json.price, 100.5);
+  assert.equal('originalPrice' in b.json, false);
+});
+
+await check('services: unknown field 400, >2 decimals 400, unknown id 404, unknown category 400, duplicate slug 409', async () => {
+  const unknownField = await call('PATCH', `/services/${smokeServiceId}`, { token, body: { rating: 5 } });
+  assert.equal(unknownField.status, 400);
+  assert.deepEqual(unknownField.json.error.details.fields, [{ field: 'rating', errors: ['whitelistValidation'] }]);
+  const decimals = await call('PATCH', `/services/${smokeServiceId}`, { token, body: { price: 10.123 } });
+  assert.equal(decimals.status, 400);
+  assert.equal(decimals.json.error.details.fields[0].field, 'price');
+  const missing = await call('PATCH', '/services/nope', { token, body: { price: 1 } });
+  assert.equal(missing.status, 404);
+  assert.equal(missing.json.error.code, 'SERVICE_NOT_FOUND');
+  const badCategory = await call('PATCH', `/services/${smokeServiceId}`, { token, body: { categoryId: 'cat-nope' } });
+  assert.equal(badCategory.status, 400);
+  assert.equal(badCategory.json.error.code, 'CATEGORY_NOT_FOUND');
+  const dupSlug = await call('PATCH', `/services/${smokeServiceId}`, { token, body: { slug: 'moroccan-royal-bath' } });
+  assert.equal(dupSlug.status, 409);
+  assert.equal(dupSlug.json.error.code, 'SERVICE_SLUG_TAKEN');
 });
 
 /** HS256 JWT signed with the API secret, to exercise role checks without a STAFF account. */

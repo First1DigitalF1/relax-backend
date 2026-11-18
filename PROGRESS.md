@@ -28,6 +28,24 @@
 - `null` for a required field (`nameAr`, `phone`, `cityId`, `addressAr`, `active`, `deliveryFee`, …) now returns 400 `VALIDATION_FAILED` with `errors: ["isNotEmpty"]` instead of a database 500.
 - Helpers: `optionalText()` / `rejectNullFields()` in `src/common/validation.ts`. Smoke test grew to 17 checks.
 
+### W1 Slice 1: services catalog (2026-11-18)
+- **Migration `w1_services`** creates four new tables (existing tables untouched):
+  - `service_categories`: slug unique, `nameAr`/`nameEn?`, `sortOrder`, `active`.
+  - `services`: the mock `SpaService` scalars, `categoryId` FK (required), money `Decimal(12,2)` VAT-inclusive, `sortOrder` keeping mock order.
+  - `service_addons`: child of a service, ids `add-1..add-9`.
+  - `service_highlights`: child of a service, `kind` = BENEFIT | INCLUDE, `textAr`/`textEn?`, same pattern as city → neighborhoods.
+- **Seed** (idempotent, upsert-only) from `prisma/seed-data/services.json`, exported verbatim from the frontend mock:
+  - 5 categories (ids `cat-<slug>`, exact Arabic names; English names added).
+  - 8 services (`srv-1..8`), 9 add-ons, 50 highlights (ids `<service>-benefit-N` / `<service>-include-N`).
+- **`rating` / `reviewsCount`:** a seeded marketing cache. Not writable via the API; to be recomputed from real reviews when the reviews module lands (W5).
+- **API `/api/v1/services`:**
+  - `GET` list and `GET :id` are public and return the mock `SpaService` shape exactly (`category` = Arabic name; `addons[]`, `benefits[]`, `includes[]` as Arabic, in mock order; `originalPrice` omitted when absent), plus additive `categoryId` and `categoryEn`.
+  - Admin `POST` and `PATCH` cover service scalars + `categoryId` only.
+  - Error codes: `SERVICE_NOT_FOUND` (404), `CATEGORY_NOT_FOUND` (400), `SERVICE_SLUG_TAKEN` (409).
+- **Visibility rule:** anonymous callers only see `active` services (an inactive id returns 404). Callers with an admin token also see inactive ones. To support this, the auth guard now reads a valid token on `@Public()` routes without ever failing. All 8 mock services are active, so the storefront output is unchanged.
+- **Read-only this slice:** add-ons, highlights and categories. Their forms are later slices.
+- **Smoke test** grew to 21 checks. The public list deep-equals the frontend mock. The admin create check uses one fixed inactive service, `zz-smoke-service`, which is never shown publicly; re-runs accept 409 instead of creating more rows.
+
 ## Before production (must do)
 - **The JWT is stored in localStorage** (`frontend/src/stores/authStore.ts`). Move it to an httpOnly, Secure, SameSite cookie (with CSRF protection) and add short-lived access tokens with refresh before production.
 - Rate limiter storage is in memory. Use a shared store (e.g. Redis) if more than one API instance runs, and enable Express `trust proxy` behind a reverse proxy.

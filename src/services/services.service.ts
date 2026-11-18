@@ -1,0 +1,147 @@
+import { HttpStatus, Injectable } from '@nestjs/common';
+import type { AuthUser } from '../auth/auth.decorators.js';
+import { AppException } from '../common/app.exception.js';
+import { ErrorCode } from '../common/error-codes.js';
+import { moneyFromApi, moneyToApi } from '../common/money.js';
+import { optionalText, rejectNullFields } from '../common/validation.js';
+import type { Prisma } from '../generated/prisma/client.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import type { CreateServiceDto, ServiceDto, UpdateServiceDto } from './dto/service.dto.js';
+
+const serviceInclude = {
+  category: true,
+  addons: { where: { active: true }, orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] },
+  highlights: { where: { active: true }, orderBy: [{ kind: 'asc' }, { sortOrder: 'asc' }] },
+} satisfies Prisma.ServiceInclude;
+
+type ServiceWithRelations = Prisma.ServiceGetPayload<{ include: typeof serviceInclude }>;
+
+/** Admins see inactive services too; everyone else (storefront) only active ones. */
+const canSeeInactive = (user?: AuthUser) => user?.role === 'ADMIN';
+
+@Injectable()
+export class ServicesService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async list(user?: AuthUser): Promise<ServiceDto[]> {
+    const services = await this.prisma.service.findMany({
+      where: canSeeInactive(user) ? undefined : { active: true },
+      include: serviceInclude,
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+    });
+    return services.map(toServiceDto);
+  }
+
+  async get(id: string, user?: AuthUser): Promise<ServiceDto> {
+    const service = await this.prisma.service.findUnique({ where: { id }, include: serviceInclude });
+    if (!service || (!service.active && !canSeeInactive(user))) {
+      throw new AppException(ErrorCode.SERVICE_NOT_FOUND, HttpStatus.NOT_FOUND);
+    }
+    return toServiceDto(service);
+  }
+
+  async create(dto: CreateServiceDto): Promise<ServiceDto> {
+    await this.assertCategory(dto.categoryId);
+    await this.assertSlugFree(dto.slug);
+    const service = await this.prisma.service.create({
+      data: {
+        slug: dto.slug,
+        categoryId: dto.categoryId,
+        nameAr: dto.nameAr,
+        nameEn: optionalText(dto.nameEn) ?? null,
+        shortDescriptionAr: dto.shortDescriptionAr,
+        shortDescriptionEn: optionalText(dto.shortDescriptionEn) ?? null,
+        descriptionAr: dto.descriptionAr,
+        descriptionEn: optionalText(dto.descriptionEn) ?? null,
+        price: moneyFromApi(dto.price),
+        originalPrice: dto.originalPrice == null ? null : moneyFromApi(dto.originalPrice),
+        durationMinutes: dto.durationMinutes,
+        popular: dto.popular ?? false,
+        active: dto.active ?? true,
+        accentColor: dto.accentColor,
+        sortOrder: dto.sortOrder ?? 0,
+      },
+      include: serviceInclude,
+    });
+    return toServiceDto(service);
+  }
+
+  async update(id: string, dto: UpdateServiceDto): Promise<ServiceDto> {
+    rejectNullFields(dto, [
+      'slug', 'categoryId', 'nameAr', 'shortDescriptionAr', 'descriptionAr', 'price',
+      'durationMinutes', 'popular', 'active', 'accentColor', 'sortOrder',
+    ]);
+    const existing = await this.prisma.service.findUnique({ where: { id } });
+    if (!existing) throw new AppException(ErrorCode.SERVICE_NOT_FOUND, HttpStatus.NOT_FOUND);
+    if (dto.categoryId) await this.assertCategory(dto.categoryId);
+    if (dto.slug && dto.slug !== existing.slug) await this.assertSlugFree(dto.slug);
+
+    const service = await this.prisma.service.update({
+      where: { id },
+      data: {
+        slug: dto.slug,
+        categoryId: dto.categoryId,
+        nameAr: dto.nameAr,
+        nameEn: optionalText(dto.nameEn),
+        shortDescriptionAr: dto.shortDescriptionAr,
+        shortDescriptionEn: optionalText(dto.shortDescriptionEn),
+        descriptionAr: dto.descriptionAr,
+        descriptionEn: optionalText(dto.descriptionEn),
+        price: dto.price === undefined ? undefined : moneyFromApi(dto.price),
+        // undefined = unchanged, null = remove the strike-through price
+        originalPrice:
+          dto.originalPrice === undefined ? undefined : dto.originalPrice === null ? null : moneyFromApi(dto.originalPrice),
+        durationMinutes: dto.durationMinutes,
+        popular: dto.popular,
+        active: dto.active,
+        accentColor: dto.accentColor,
+        sortOrder: dto.sortOrder,
+      },
+      include: serviceInclude,
+    });
+    return toServiceDto(service);
+  }
+
+  private async assertCategory(categoryId: string): Promise<void> {
+    const exists = await this.prisma.serviceCategory.count({ where: { id: categoryId } });
+    if (!exists) throw new AppException(ErrorCode.CATEGORY_NOT_FOUND, HttpStatus.BAD_REQUEST);
+  }
+
+  private async assertSlugFree(slug: string): Promise<void> {
+    const taken = await this.prisma.service.count({ where: { slug } });
+    if (taken) throw new AppException(ErrorCode.SERVICE_SLUG_TAKEN, HttpStatus.CONFLICT);
+  }
+}
+
+function toServiceDto(s: ServiceWithRelations): ServiceDto {
+  const dto: ServiceDto = {
+    id: s.id,
+    slug: s.slug,
+    nameAr: s.nameAr,
+    nameEn: s.nameEn,
+    category: s.category.nameAr,
+    categoryId: s.categoryId,
+    categoryEn: s.category.nameEn,
+    price: moneyToApi(s.price),
+    durationMinutes: s.durationMinutes,
+    shortDescription: s.shortDescriptionAr,
+    description: s.descriptionAr,
+    benefits: s.highlights.filter((h) => h.kind === 'BENEFIT').map((h) => h.textAr),
+    includes: s.highlights.filter((h) => h.kind === 'INCLUDE').map((h) => h.textAr),
+    popular: s.popular,
+    active: s.active,
+    rating: Number(s.rating.toFixed(2)),
+    reviewsCount: s.reviewsCount,
+    accentColor: s.accentColor,
+    addons: s.addons.map((a) => ({
+      id: a.id,
+      nameAr: a.nameAr,
+      price: moneyToApi(a.price),
+      durationMinutes: a.durationMinutes,
+      descriptionAr: a.descriptionAr,
+    })),
+  };
+  // Same shape as the mock: the key is absent (not null) when there is no strike-through price.
+  if (s.originalPrice !== null) dto.originalPrice = moneyToApi(s.originalPrice);
+  return dto;
+}

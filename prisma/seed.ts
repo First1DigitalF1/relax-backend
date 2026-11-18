@@ -6,6 +6,8 @@
 import 'dotenv/config';
 import { PrismaPg } from '@prisma/adapter-pg';
 import argon2 from 'argon2';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { PrismaClient } from '../src/generated/prisma/client.js';
 
 const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL! }) });
@@ -47,6 +49,8 @@ async function main(): Promise<void> {
     await prisma.branch.upsert({ where: { id: branch.id }, update: {}, create: branch });
   }
 
+  await seedServices();
+
   const email = process.env.SEED_ADMIN_EMAIL?.trim().toLowerCase();
   const password = process.env.SEED_ADMIN_PASSWORD;
   if (email && password) {
@@ -61,6 +65,110 @@ async function main(): Promise<void> {
     console.log('[seed] SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD not set; no admin created');
   }
   console.log(`[seed] cities=${await prisma.city.count()} branches=${await prisma.branch.count()} users=${await prisma.user.count()}`);
+}
+
+// ───────────── W1: services catalog ─────────────
+// Exported verbatim from frontend `src/data/services.ts` (same ids, prices, durations, Arabic text, order).
+
+interface MockService {
+  id: string;
+  slug: string;
+  nameAr: string;
+  nameEn: string;
+  category: string;
+  price: number;
+  originalPrice?: number;
+  durationMinutes: number;
+  shortDescription: string;
+  description: string;
+  benefits: string[];
+  includes: string[];
+  popular: boolean;
+  active: boolean;
+  rating: number;
+  reviewsCount: number;
+  accentColor: string;
+  addons: { id: string; nameAr: string; price: number; durationMinutes: number; descriptionAr: string }[];
+}
+
+/** Mock category text -> deterministic slug (id = `cat-<slug>`), in order of first appearance in the mock. */
+const serviceCategories = [
+  { slug: 'royal-bath', nameAr: 'الحمام الملكي', nameEn: 'Royal Bath' },
+  { slug: 'therapeutic-massage', nameAr: 'المساج العلاجي', nameEn: 'Therapeutic Massage' },
+  { slug: 'maternity-care', nameAr: 'رعاية الأمومة', nameEn: 'Maternity Care' },
+  { slug: 'skin-care', nameAr: 'العناية بالبشرة', nameEn: 'Skin Care' },
+  { slug: 'aromatherapy', nameAr: 'العلاج العطري', nameEn: 'Aromatherapy' },
+];
+
+async function seedServices(): Promise<void> {
+  const mock = JSON.parse(
+    readFileSync(fileURLToPath(new URL('./seed-data/services.json', import.meta.url)), 'utf8'),
+  ) as MockService[];
+
+  const categoryIdByName = new Map<string, string>();
+  for (const [i, c] of serviceCategories.entries()) {
+    const id = `cat-${c.slug}`;
+    categoryIdByName.set(c.nameAr, id);
+    await prisma.serviceCategory.upsert({ where: { id }, update: {}, create: { id, ...c, sortOrder: i + 1 } });
+  }
+
+  for (const [i, s] of mock.entries()) {
+    const categoryId = categoryIdByName.get(s.category);
+    if (!categoryId) throw new Error(`Unknown mock category "${s.category}" for ${s.id}`);
+    await prisma.service.upsert({
+      where: { id: s.id },
+      update: {},
+      create: {
+        id: s.id,
+        slug: s.slug,
+        categoryId,
+        nameAr: s.nameAr,
+        nameEn: s.nameEn || null,
+        shortDescriptionAr: s.shortDescription,
+        descriptionAr: s.description,
+        price: s.price,
+        originalPrice: s.originalPrice ?? null,
+        durationMinutes: s.durationMinutes,
+        popular: s.popular,
+        active: s.active,
+        rating: s.rating,
+        reviewsCount: s.reviewsCount,
+        accentColor: s.accentColor,
+        sortOrder: i + 1,
+      },
+    });
+    for (const [j, a] of s.addons.entries()) {
+      await prisma.serviceAddon.upsert({
+        where: { id: a.id },
+        update: {},
+        create: {
+          id: a.id,
+          serviceId: s.id,
+          nameAr: a.nameAr,
+          descriptionAr: a.descriptionAr,
+          price: a.price,
+          durationMinutes: a.durationMinutes,
+          sortOrder: j + 1,
+        },
+      });
+    }
+    const highlights = [
+      ...s.benefits.map((textAr, j) => ({ kind: 'BENEFIT' as const, textAr, j })),
+      ...s.includes.map((textAr, j) => ({ kind: 'INCLUDE' as const, textAr, j })),
+    ];
+    for (const h of highlights) {
+      const id = `${s.id}-${h.kind.toLowerCase()}-${h.j + 1}`;
+      await prisma.serviceHighlight.upsert({
+        where: { id },
+        update: {},
+        create: { id, serviceId: s.id, kind: h.kind, textAr: h.textAr, sortOrder: h.j + 1 },
+      });
+    }
+  }
+  console.log(
+    `[seed] service_categories=${await prisma.serviceCategory.count()} services=${await prisma.service.count()} ` +
+      `addons=${await prisma.serviceAddon.count()} highlights=${await prisma.serviceHighlight.count()}`,
+  );
 }
 
 main()

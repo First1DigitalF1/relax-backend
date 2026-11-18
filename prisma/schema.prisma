@@ -86,3 +86,95 @@ model Branch {
   @@index([cityId])
   @@map("branches")
 }
+
+// ───────────── W1: services catalog ─────────────
+
+enum ServiceHighlightKind {
+  BENEFIT
+  INCLUDE
+}
+
+model ServiceCategory {
+  id        String   @id @default(cuid())
+  slug      String   @unique
+  nameAr    String   @map("name_ar")
+  nameEn    String?  @map("name_en")
+  sortOrder Int      @default(0) @map("sort_order")
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  services Service[]
+
+  @@map("service_categories")
+}
+
+model Service {
+  id                 String   @id @default(cuid())
+  slug               String   @unique
+  categoryId         String   @map("category_id")
+  nameAr             String   @map("name_ar")
+  nameEn             String?  @map("name_en")
+  shortDescriptionAr String   @map("short_description_ar")
+  shortDescriptionEn String?  @map("short_description_en")
+  descriptionAr      String   @map("description_ar")
+  descriptionEn      String?  @map("description_en")
+  /// VAT-inclusive SAR.
+  price              Decimal  @db.Decimal(12, 2)
+  /// VAT-inclusive SAR "before discount" price shown struck through; null = no strike-through.
+  originalPrice      Decimal? @map("original_price") @db.Decimal(12, 2)
+  durationMinutes    Int      @map("duration_minutes")
+  popular            Boolean  @default(false)
+  active             Boolean  @default(true)
+  /// Marketing cache seeded from the mock; recomputed from real reviews when the reviews module lands (W5). Not writable via the API.
+  rating             Decimal  @default(0) @db.Decimal(3, 2)
+  /// Marketing cache, see `rating`.
+  reviewsCount       Int      @default(0) @map("reviews_count")
+  accentColor        String   @default("#CF3A69") @map("accent_color")
+  sortOrder          Int      @default(0) @map("sort_order")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  category   ServiceCategory    @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  addons     ServiceAddon[]
+  highlights ServiceHighlight[]
+
+  @@index([categoryId])
+  @@map("services")
+}
+
+model ServiceAddon {
+  id              String   @id @default(cuid())
+  serviceId       String   @map("service_id")
+  nameAr          String   @map("name_ar")
+  nameEn          String?  @map("name_en")
+  descriptionAr   String   @map("description_ar")
+  descriptionEn   String?  @map("description_en")
+  /// VAT-inclusive SAR.
+  price           Decimal  @db.Decimal(12, 2)
+  durationMinutes Int      @map("duration_minutes")
+  sortOrder       Int      @default(0) @map("sort_order")
+  active          Boolean  @default(true)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  service Service @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@index([serviceId])
+  @@map("service_addons")
+}
+
+model ServiceHighlight {
+  id        String               @id @default(cuid())
+  serviceId String               @map("service_id")
+  kind      ServiceHighlightKind
+  textAr    String               @map("text_ar")
+  textEn    String?              @map("text_en")
+  sortOrder Int                  @default(0) @map("sort_order")
+  active    Boolean              @default(true)
+
+  service Service @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@index([serviceId, kind])
+  @@map("service_highlights")
+}

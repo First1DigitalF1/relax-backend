@@ -14,6 +14,7 @@ export interface AuthUser {
   role: UserRole;
 }
 
+/** The authenticated user. On @Public() routes it is `undefined` unless a valid token was sent. */
 export const CurrentUser = createParamDecorator((_data: unknown, ctx: ExecutionContext): AuthUser => {
   return ctx.switchToHttp().getRequest<{ user: AuthUser }>().user;
 });

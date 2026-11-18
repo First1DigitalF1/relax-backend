@@ -22,11 +22,23 @@ export class AuthGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const targets = [context.getHandler(), context.getClass()];
-    if (this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, targets)) return true;
-
     const req = context.switchToHttp().getRequest<Request & { user?: AuthUser }>();
     const header = req.headers.authorization ?? '';
     const token = header.startsWith('Bearer ') ? header.slice(7) : undefined;
+
+    if (this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, targets)) {
+      // Public route: a valid token only enriches the request (e.g. admins also see inactive items); never fails.
+      if (token) {
+        try {
+          const payload = await this.jwt.verifyAsync<JwtPayload>(token);
+          req.user = { id: payload.sub, role: payload.role };
+        } catch {
+          // ignore invalid/expired tokens on public routes
+        }
+      }
+      return true;
+    }
+
     if (!token) throw new AppException(ErrorCode.UNAUTHENTICATED, HttpStatus.UNAUTHORIZED);
 
     let payload: JwtPayload;

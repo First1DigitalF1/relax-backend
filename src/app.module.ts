@@ -9,6 +9,7 @@ import { validateEnv } from './common/env.js';
 import { AllExceptionsFilter } from './common/http-exception.filter.js';
 import { throttlerOptions } from './common/rate-limit.js';
 import { PrismaModule } from './prisma/prisma.module.js';
+import { ServicesModule } from './services/services.module.js';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { PrismaModule } from './prisma/prisma.module.js';
     AuthModule,
     CitiesModule,
     BranchesModule,
+    ServicesModule,
   ],
   providers: [
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
