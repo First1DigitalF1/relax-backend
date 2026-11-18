@@ -17,6 +17,12 @@
 - Smoke test grew to 14 checks: 403 FORBIDDEN, tampered-token 401, and login 429.
 - Seeded delivery fees match the frontend mock (Riyadh 0, Jeddah 0, Dammam 25, Makkah 30).
 
+### W0 follow-ups, Part B: Cities & Branches admin UI (2026-11-18)
+- Admin page now has **add/edit city** (Ar/En name, delivery fee, active, Ar/En neighborhoods) and **add/edit branch** (city, Ar/En name, phone, Ar/En address, Ar/En working hours, active). Works in both mock and real-API mode.
+- Backend: validation errors are now structured (`details.fields[{ field, errors[] }]`). `GET /cities` adds `neighborhoodItems` (with `nameEn`). Required Arabic text fields are trimmed.
+- Smoke test grew to 15 checks.
+- **Not verified:** clicking through the UI. The browser pane resolves `.claude/launch.json` from the old Arabic-named folder, which must stay untouched.
+
 ## Before production (must do)
 - **The JWT is stored in localStorage** (`frontend/src/stores/authStore.ts`). Move it to an httpOnly, Secure, SameSite cookie (with CSRF protection) and add short-lived access tokens with refresh before production.
 - Rate limiter storage is in memory. Use a shared store (e.g. Redis) if more than one API instance runs, and enable Express `trust proxy` behind a reverse proxy.

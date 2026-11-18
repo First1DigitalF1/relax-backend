@@ -35,6 +35,7 @@ await check('public GET /cities returns 4 seeded cities with Arabic intact', asy
   assert.equal(typeof riyadh.deliveryFee, 'number');
   assert.ok(riyadh.neighborhoods.includes('النرجس'));
   assert.equal(json.find((c) => c.id === 'city-dammam').deliveryFee, 25);
+  assert.ok(riyadh.neighborhoodItems.some((n) => n.nameAr === 'النرجس' && 'nameEn' in n && n.id));
 });
 
 await check('public GET /branches returns cityName and address', async () => {
@@ -98,6 +99,21 @@ await check('unknown branch -> 404 BRANCH_NOT_FOUND', async () => {
   const { status, json } = await call('PATCH', '/branches/nope', { token, body: { active: true } });
   assert.equal(status, 404);
   assert.equal(json.error.code, 'BRANCH_NOT_FOUND');
+});
+
+await check('validation details are field + constraint codes (no English text)', async () => {
+  const { status, json } = await call('POST', '/branches', {
+    token,
+    body: { cityId: 'city-riyadh', nameAr: '   ', phone: '0501234567', addressAr: 'x' },
+  });
+  assert.equal(status, 400);
+  assert.equal(json.error.code, 'VALIDATION_FAILED');
+  const byField = Object.fromEntries(json.error.details.fields.map((f) => [f.field, f.errors]));
+  assert.deepEqual(byField.nameAr, ['minLength']);
+  assert.deepEqual(byField.phone, ['matches']);
+  const nested = await call('PATCH', '/cities/city-riyadh', { token, body: { neighborhoods: [{ nameAr: '' }] } });
+  assert.equal(nested.status, 400);
+  assert.equal(nested.json.error.details.fields[0].field, 'neighborhoods.0.nameAr');
 });
 
 await check('unknown field rejected (whitelist) -> 400', async () => {

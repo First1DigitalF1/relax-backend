@@ -82,5 +82,8 @@ function toCityDto(city: CityWithRelations): CityDto {
     deliveryFee: moneyToApi(city.deliveryFee),
     branchesCount: city._count.branches,
     neighborhoods: city.neighborhoods.filter((n) => n.active).map((n) => n.nameAr),
+    neighborhoodItems: city.neighborhoods
+      .filter((n) => n.active)
+      .map((n) => ({ id: n.id, nameAr: n.nameAr, nameEn: n.nameEn })),
   };
 }

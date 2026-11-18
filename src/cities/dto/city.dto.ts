@@ -14,9 +14,11 @@ import {
   MinLength,
   ValidateNested,
 } from 'class-validator';
+import { Trim } from '../../common/validation.js';
 
 export class NeighborhoodInputDto {
   @ApiProperty({ example: 'النرجس' })
+  @Trim()
   @IsString()
   @MinLength(1)
   @MaxLength(100)
@@ -29,8 +31,15 @@ export class NeighborhoodInputDto {
   nameEn?: string;
 }
 
+export class NeighborhoodDto {
+  @ApiProperty() id!: string;
+  @ApiProperty() nameAr!: string;
+  @ApiProperty({ type: String, nullable: true }) nameEn!: string | null;
+}
+
 export class CreateCityDto {
   @ApiProperty({ example: 'الرياض' })
+  @Trim()
   @IsString()
   @MinLength(1)
   @MaxLength(100)
@@ -79,4 +88,6 @@ export class CityDto {
   @ApiProperty({ description: 'SAR' }) deliveryFee!: number;
   @ApiProperty() branchesCount!: number;
   @ApiProperty({ type: [String], description: 'Neighborhood names (Arabic)' }) neighborhoods!: string[];
+  @ApiProperty({ type: [NeighborhoodDto], description: 'Bilingual neighborhoods, in display order' })
+  neighborhoodItems!: NeighborhoodDto[];
 }

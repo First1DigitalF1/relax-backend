@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
 import { IsBoolean, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import { Trim } from '../../common/validation.js';
 
 /** Saudi landline or mobile in E.164, e.g. +966112345678 or +966501234567. */
 const SAUDI_PHONE = /^\+966\d{8,9}$/;
@@ -11,6 +12,7 @@ export class CreateBranchDto {
   cityId!: string;
 
   @ApiProperty({ example: 'الرياض' })
+  @Trim()
   @IsString()
   @MinLength(1)
   @MaxLength(120)
@@ -27,6 +29,7 @@ export class CreateBranchDto {
   phone!: string;
 
   @ApiProperty({ example: 'طريق أنس بن مالك، حي الملقا، الرياض' })
+  @Trim()
   @IsString()
   @MinLength(1)
   @MaxLength(300)

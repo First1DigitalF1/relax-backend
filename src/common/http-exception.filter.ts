@@ -38,14 +38,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
       }
     }
     if (exception instanceof HttpException) {
+      // Framework errors (e.g. malformed JSON, unknown route, throttling): code only, no English text.
+      // Validation failures come through AppException (see common/validation.ts) with structured details.
       const status = exception.getStatus();
-      const response = exception.getResponse();
-      // ValidationPipe puts the list of failed constraints in `message`.
-      const details =
-        status === HttpStatus.BAD_REQUEST && typeof response === 'object' && response !== null && 'message' in response
-          ? { fields: (response as { message: unknown }).message }
-          : undefined;
-      return [status, { error: { code: STATUS_TO_CODE[status] ?? ErrorCode.INTERNAL_ERROR, details } }];
+      return [status, { error: { code: STATUS_TO_CODE[status] ?? ErrorCode.INTERNAL_ERROR } }];
     }
     return [500, { error: { code: ErrorCode.INTERNAL_ERROR } }];
   }
