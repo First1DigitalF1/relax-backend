@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
-import { ApiBearerAuth, ApiOkResponse, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { ApiCreatedResponse, ApiOkResponse, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Public, Roles } from '../auth/auth.decorators.js';
+import { ApiAuthErrors, ApiNotFoundError, ApiValidationError } from '../common/swagger.js';
 import { BranchesService } from './branches.service.js';
 import { BranchDto, CreateBranchDto, UpdateBranchDto } from './dto/branch.dto.js';
 
@@ -21,23 +22,28 @@ export class BranchesController {
   @Public()
   @Get(':id')
   @ApiOkResponse({ type: BranchDto })
+  @ApiNotFoundError('BRANCH_NOT_FOUND')
   get(@Param('id') id: string): Promise<BranchDto> {
     return this.branches.get(id);
   }
 
-  @ApiBearerAuth()
+  /** Errors: CITY_NOT_FOUND (400) when cityId does not exist. */
   @Roles('ADMIN')
   @Post()
-  @ApiOkResponse({ type: BranchDto })
+  @ApiCreatedResponse({ type: BranchDto })
+  @ApiValidationError()
+  @ApiAuthErrors()
   create(@Body() dto: CreateBranchDto): Promise<BranchDto> {
     return this.branches.create(dto);
   }
 
-  /** Partial update; the admin "toggle active" button sends `{ active }`. */
-  @ApiBearerAuth()
+  /** Partial update; the admin "toggle active" switch sends `{ active }`. */
   @Roles('ADMIN')
   @Patch(':id')
   @ApiOkResponse({ type: BranchDto })
+  @ApiValidationError()
+  @ApiNotFoundError('BRANCH_NOT_FOUND')
+  @ApiAuthErrors()
   update(@Param('id') id: string, @Body() dto: UpdateBranchDto): Promise<BranchDto> {
     return this.branches.update(id, dto);
   }

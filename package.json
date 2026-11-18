@@ -17,7 +17,8 @@
     "start": "node dist/main.js",
     "dev": "tsc -p tsconfig.build.json && node --env-file=.env dist/main.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test:smoke": "node --env-file=.env scripts/smoke.mjs"
+    "test:smoke": "node --env-file=.env scripts/smoke.mjs",
+    "admin:set-password": "tsx scripts/set-admin-password.ts"
   },
   "dependencies": {
     "@nestjs/common": "^12.5.1",
@@ -26,6 +27,7 @@
     "@nestjs/jwt": "^12.0.5",
     "@nestjs/platform-express": "^12.5.1",
     "@nestjs/swagger": "^12.1.2",
+    "@nestjs/throttler": "^6.8.0",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "argon2": "^0.45.2",

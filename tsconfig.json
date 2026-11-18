@@ -19,5 +19,5 @@
     "declaration": false,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src", "prisma", "prisma.config.ts"]
+  "include": ["src", "prisma", "prisma.config.ts", "scripts/**/*.ts"]
 }

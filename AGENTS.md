@@ -8,17 +8,27 @@ Full analysis: `docs/RECON_REPORT.md`. Status and backlog: `PROGRESS.md`.
 ## Stack
 NestJS 12 (ESM, `"type": "module"`) · TypeScript 6 (strict, nodenext) · Prisma 7 (`prisma-client` generator + `@prisma/adapter-pg`) · PostgreSQL 17 · argon2 · JWT (`@nestjs/jwt`) · class-validator · Swagger.
 
-## Run locally (Windows, PowerShell)
+## Fresh clone setup (Windows, PowerShell)
 ```
 npm install
-copy .env.example .env      # then set the secrets
+copy .env.example .env      # set DATABASE_URL password, JWT_SECRET (48+ random bytes), SEED_ADMIN_PASSWORD
+npm run prisma:generate     # generate the Prisma client into src/generated (gitignored)
 npm run db:start            # terminal 1: embedded PostgreSQL 17 on :5433, data in .pgdata/ (Ctrl+C stops it)
-npm run db:migrate          # apply migrations + generate client
+npm run db:migrate          # terminal 2: apply migrations
 npm run db:seed             # cities/branches from the frontend mock + first admin from SEED_ADMIN_*
-npm run dev                 # terminal 2: build + start API on :4000
-npm run test:smoke          # end-to-end checks against the running API
+npm run dev                 # build + start API on :4000
+```
+
+## Day-to-day
+```
+npm run db:start            # start PostgreSQL (terminal 1)
+npm run dev                 # build + start API (terminal 2)
+npm run typecheck           # tsc --noEmit (src, prisma, scripts)
+npm run test:smoke          # end-to-end checks against the running API (login limiter: max ~2 runs/minute)
+npm run admin:set-password  # change an admin password: hidden prompt, or NEW_ADMIN_PASSWORD env; never printed
 npm run db:stop             # stop PostgreSQL from another terminal
 ```
+- **Rate limits:** 120 requests per minute per IP on every route. Login is limited to 5 attempts per minute per IP + email. Both return 429 `RATE_LIMITED`. Config is in `src/common/rate-limit.ts`, using in-memory storage (one instance).
 - `DATABASE_URL` is the single database switch. To use Docker or a managed PostgreSQL, point it there and skip `db:start`/`db:stop`. No code changes are needed. `embedded-postgres` is a dev-only dependency.
 - Swagger: http://localhost:4000/api/docs (disabled when `NODE_ENV=production`).
 - Frontend: set `VITE_USE_REAL_API=true` and `VITE_API_URL=http://localhost:4000/api/v1` in `frontend/.env.local`.

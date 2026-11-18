@@ -1,6 +1,7 @@
 // End-to-end smoke test for slice W0 against a running API.
 // Usage: npm run test:smoke   (needs the DB and API running, and SEED_ADMIN_* in .env)
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 
 const base = `http://localhost:${process.env.PORT ?? 4000}/api/v1`;
 const results = [];
@@ -111,6 +112,39 @@ await check('money with >2 decimals rejected; 2 decimals round-trips', async () 
   assert.equal(ok.json.deliveryFee, 25.5);
   const back = await call('PATCH', '/cities/city-dammam', { token, body: { deliveryFee: 25 } });
   assert.equal(back.json.deliveryFee, 25);
+});
+
+/** HS256 JWT signed with the API secret, to exercise role checks without a STAFF account. */
+function signTestJwt(payload) {
+  const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+  const now = Math.floor(Date.now() / 1000);
+  const unsigned = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ ...payload, iat: now, exp: now + 300 })}`;
+  const sig = createHmac('sha256', process.env.JWT_SECRET).update(unsigned).digest('base64url');
+  return `${unsigned}.${sig}`;
+}
+
+await check('STAFF token on admin route -> 403 FORBIDDEN', async () => {
+  const staffToken = signTestJwt({ sub: 'smoke-staff', role: 'STAFF' });
+  const { status, json } = await call('PATCH', '/branches/branch-riyadh', { token: staffToken, body: { active: true } });
+  assert.equal(status, 403);
+  assert.deepEqual(json, { error: { code: 'FORBIDDEN' } });
+});
+
+await check('tampered token -> 401 UNAUTHENTICATED', async () => {
+  const { status, json } = await call('GET', '/auth/me', { token: `${token.slice(0, -4)}AAAA` });
+  assert.equal(status, 401);
+  assert.deepEqual(json, { error: { code: 'UNAUTHENTICATED' } });
+});
+
+await check('6th login attempt within a minute (same IP + email) -> 429 RATE_LIMITED', async () => {
+  const email = `ratelimit-${Date.now()}@relax.sa`;
+  const statuses = [];
+  for (let i = 0; i < 6; i += 1) {
+    const { status, json } = await call('POST', '/auth/login', { body: { email, password: 'x' } });
+    statuses.push(status);
+    if (i === 5) assert.equal(json.error.code, 'RATE_LIMITED');
+  }
+  assert.deepEqual(statuses, [401, 401, 401, 401, 401, 429]);
 });
 
 console.log(`\n${results.length} checks passed`);
