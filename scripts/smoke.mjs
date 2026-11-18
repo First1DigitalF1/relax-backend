@@ -363,6 +363,128 @@ await check('public highlights[] is additive: textAr/textEn per item, benefits/i
   }
 });
 
+// ───────────── W1 S3B: service add-ons ─────────────
+// All writes go to the inactive test service, never to seeded services/add-ons.
+const ad = (path = '') => `/services/${smokeServiceId}/addons${path}`;
+let addonA;
+let addonB;
+
+await check('admin creates add-ons (201, trimmed, money 2dp, empty nameEn -> null, default order at the end)', async () => {
+  const before = await call('GET', ad(), { token });
+  assert.equal(before.status, 200);
+  const a = await call('POST', ad(), {
+    token,
+    body: { nameAr: `  إضافة اختبار ${stamp}  `, nameEn: '', descriptionAr: 'وصف الإضافة', price: 45.5, durationMinutes: 15 },
+  });
+  assert.equal(a.status, 201);
+  assert.equal(a.json.nameAr, `إضافة اختبار ${stamp}`);
+  assert.equal(a.json.nameEn, null);
+  assert.equal(a.json.price, 45.5);
+  assert.equal(a.json.active, true);
+  assert.equal(a.json.serviceId, smokeServiceId);
+  assert.deepEqual(Object.keys(a.json).sort(), [
+    'active', 'descriptionAr', 'descriptionEn', 'durationMinutes', 'id', 'nameAr', 'nameEn', 'price', 'serviceId', 'sortOrder',
+  ]);
+  addonA = a.json.id;
+  const b = await call('POST', ad(), {
+    token,
+    body: { nameAr: `إضافة ثانية ${stamp}`, nameEn: `Second add-on ${stamp}`, descriptionAr: 'وصف', descriptionEn: 'Desc', price: 20, durationMinutes: 0 },
+  });
+  assert.equal(b.status, 201);
+  assert.ok(b.json.sortOrder > a.json.sortOrder);
+  addonB = b.json.id;
+});
+
+await check('admin updates names, descriptions, price, duration, sortOrder', async () => {
+  const u = await call('PATCH', ad(`/${addonA}`), {
+    token,
+    body: { nameAr: `إضافة معدلة ${stamp}`, nameEn: `Edited add-on ${stamp}`, descriptionAr: 'وصف معدل', descriptionEn: 'Edited', price: 99.99, durationMinutes: 30, sortOrder: 50 },
+  });
+  assert.equal(u.status, 200);
+  assert.equal(u.json.nameAr, `إضافة معدلة ${stamp}`);
+  assert.equal(u.json.nameEn, `Edited add-on ${stamp}`);
+  assert.equal(u.json.descriptionEn, 'Edited');
+  assert.equal(u.json.price, 99.99);
+  assert.equal(u.json.durationMinutes, 30);
+  assert.equal(u.json.sortOrder, 50);
+  const clear = await call('PATCH', ad(`/${addonA}`), { token, body: { nameEn: null, descriptionEn: '' } });
+  assert.equal(clear.json.nameEn, null);
+  assert.equal(clear.json.descriptionEn, null);
+});
+
+await check('add-on reorder: full list sets 1..n; partial list -> 400 ADDON_ORDER_MISMATCH', async () => {
+  const list = await call('GET', ad(), { token });
+  const ids = list.json.map((x) => x.id).reverse();
+  const ok = await call('PUT', ad('/order'), { token, body: { ids } });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.json.map((x) => [x.id, x.sortOrder]), ids.map((id, n) => [id, n + 1]));
+  const after = await call('GET', ad(), { token });
+  assert.deepEqual(after.json.map((x) => x.id), ids, 'admin list follows the new order');
+  const bad = await call('PUT', ad('/order'), { token, body: { ids: [ids[0]] } });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.json.error.code, 'ADDON_ORDER_MISMATCH');
+});
+
+await check('add-on validation: >2 decimals, negative price, missing/blank Arabic, unknown field -> 400 with field codes', async () => {
+  const dec = await call('PATCH', ad(`/${addonA}`), { token, body: { price: 1.234 } });
+  assert.equal(dec.status, 400);
+  // class-validator reports IsNumber({ maxDecimalPlaces }) failures under the `isNumber` constraint.
+  assert.deepEqual(dec.json.error.details.fields, [{ field: 'price', errors: ['isNumber'] }]);
+  const neg = await call('PATCH', ad(`/${addonA}`), { token, body: { price: -1 } });
+  assert.deepEqual(neg.json.error.details.fields, [{ field: 'price', errors: ['min'] }]);
+  const missing = await call('POST', ad(), { token, body: { descriptionAr: 'وصف', price: 1, durationMinutes: 5 } });
+  assert.equal(missing.status, 400);
+  assert.ok(missing.json.error.details.fields.some((f) => f.field === 'nameAr'));
+  const blank = await call('POST', ad(), { token, body: { nameAr: 'اسم', descriptionAr: '   ', price: 1, durationMinutes: 5 } });
+  assert.deepEqual(blank.json.error.details.fields, [{ field: 'descriptionAr', errors: ['minLength'] }]);
+  const unknown = await call('PATCH', ad(`/${addonA}`), { token, body: { serviceId: 'srv-1' } });
+  assert.equal(unknown.status, 400, 'serviceId cannot be moved via PATCH');
+  const nullRequired = await call('PATCH', ad(`/${addonA}`), { token, body: { price: null } });
+  assert.equal(nullRequired.status, 400);
+});
+
+await check('add-ons: unknown service 404, unknown add-on 404, another service\'s add-on 404 (ownership)', async () => {
+  const svc = await call('GET', '/services/nope/addons', { token });
+  assert.equal(svc.status, 404);
+  assert.equal(svc.json.error.code, 'SERVICE_NOT_FOUND');
+  const missing = await call('PATCH', ad('/nope'), { token, body: { active: false } });
+  assert.equal(missing.status, 404);
+  assert.equal(missing.json.error.code, 'ADDON_NOT_FOUND');
+  const foreign = await call('PATCH', ad('/add-1'), { token, body: { active: false } });
+  assert.equal(foreign.status, 404, 'seeded add-on of srv-1 is not reachable through another service');
+  assert.equal(foreign.json.error.code, 'ADDON_NOT_FOUND');
+  const seeded = await call('GET', '/services/srv-1/addons', { token });
+  assert.deepEqual(seeded.json.slice(0, 2).map((x) => x.id), ['add-1', 'add-2']);
+});
+
+await check('add-on deactivate/activate: admin sees inactive; public sees active only in the mock shape; no DELETE', async () => {
+  const off = await call('PATCH', ad(`/${addonB}`), { token, body: { active: false } });
+  assert.equal(off.status, 200);
+  assert.equal(off.json.active, false);
+  const admin = await call('GET', ad(), { token });
+  assert.ok(admin.json.some((x) => x.id === addonB && x.active === false));
+  const del = await call('DELETE', ad(`/${addonB}`), { token });
+  assert.equal(del.status, 404, 'hard delete is not exposed');
+  const anon = await call('GET', ad());
+  assert.equal(anon.status, 401, 'admin read path requires a token');
+  const staff = await call('GET', ad(), { token: signTestJwt({ sub: 'smoke-staff', role: 'STAFF' }) });
+  assert.equal(staff.status, 403);
+  await call('PATCH', `/services/${smokeServiceId}`, { token, body: { active: true } });
+  try {
+    const pub = await call('GET', `/services/${smokeServiceId}`);
+    assert.equal(pub.status, 200);
+    assert.equal(pub.json.addons.some((x) => x.id === addonB), false, 'inactive add-on hidden from public');
+    const visibleA = pub.json.addons.find((x) => x.id === addonA);
+    assert.deepEqual(visibleA, { id: addonA, nameAr: `إضافة معدلة ${stamp}`, price: 99.99, durationMinutes: 30, descriptionAr: 'وصف معدل' });
+  } finally {
+    await call('PATCH', `/services/${smokeServiceId}`, { token, body: { active: false } });
+  }
+  const on = await call('PATCH', ad(`/${addonB}`), { token, body: { active: true } });
+  assert.equal(on.json.active, true);
+  const offAgain = await call('PATCH', ad(`/${addonB}`), { token, body: { active: false } });
+  assert.equal(offAgain.json.active, false);
+});
+
 await check('GET /service-categories: public sees active only, admin token sees all; Arabic names', async () => {
   const pub = await call('GET', '/service-categories');
   const admin = await call('GET', '/service-categories', { token });

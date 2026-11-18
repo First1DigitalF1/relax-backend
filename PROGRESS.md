@@ -84,6 +84,26 @@
 - **Smoke test: 29 checks, single run, all passed.** The 7 new highlight checks write only to the inactive test service `zz-smoke-service`, never to seeded services. The public-exclusion check activates that service for a moment and always switches it back (`finally`). Each run leaves two smoke highlights on that test service (one inactive).
 - **Not covered:** categories, add-ons and packages stay read-only.
 
+### W1 Slice 3B: service add-ons management (2026-11-18)
+- **Admin endpoints** (role ADMIN; uses the existing `service_addons` table, no schema change):
+  - `GET /api/v1/services/:serviceId/addons`: admin read path, all add-ons including inactive, in display order. Returns the full admin shape (`id, serviceId, nameAr, nameEn, descriptionAr, descriptionEn, price, durationMinutes, sortOrder, active`).
+  - `POST /api/v1/services/:serviceId/addons` with `{ nameAr, nameEn?, descriptionAr, descriptionEn?, price, durationMinutes, sortOrder?, active? }` → 201. Default order is after the last add-on.
+  - `PATCH /api/v1/services/:serviceId/addons/:id` (partial). **Deactivate/activate = `{ active }`.** `serviceId` cannot change (400, whitelist).
+  - `PUT /api/v1/services/:serviceId/addons/order` with `{ ids[] }`. The list must be exactly the service's add-ons; they get `sortOrder` 1..n atomically. Otherwise 400 `ADDON_ORDER_MISMATCH`.
+  - **No DELETE.**
+- **Validation and errors:**
+  - Price uses the money rules (max 2 decimals, ≥ 0, VAT-inclusive SAR, stored as `Decimal(12,2)`). `durationMinutes` is 0–600. Arabic name and description are required and trimmed.
+  - `null` for a required field returns 400; `null` for an English field clears it.
+  - Codes: `SERVICE_NOT_FOUND` (404), `ADDON_NOT_FOUND` (404, also for another service's add-on), `ADDON_ORDER_MISMATCH` (400), `VALIDATION_FAILED`.
+- **Public `GET /services` is unchanged:** `addons[]` stays active-only, in the mock shape `{ id, nameAr, price, durationMinutes, descriptionAr }`.
+  - Admins read inactive add-ons through the new endpoint, not through `/services`.
+  - English add-on names and descriptions are stored but not exposed publicly yet.
+- **Smoke test: 35 checks.**
+  - The first run failed at check 29 because of a wrong expectation in the new test: class-validator reports a too-many-decimals price under `isNumber`, not `maxDecimalPlaces`. I fixed the assertion and re-ran once: **35/35 passed**.
+  - The first run had stopped before any check that toggles the test service, so nothing was left switched on.
+  - The add-on checks write only to `zz-smoke-service`. Each run leaves two smoke add-ons there, one inactive.
+- **`npm run seed:parity` currently reports `srv-7` as different.** That comes from manual admin edits in the UI (a new benefit "تحسين جودة النوم وتعزيز الاسترخاء" and reordered benefits/includes), plus a manually created service "مساج الورد الدمشقي". That is expected on a non-fresh database and was not caused by smoke. No seeded add-ons changed.
+
 ## Before production (must do)
 - **The JWT is stored in localStorage** (`frontend/src/stores/authStore.ts`). Move it to an httpOnly, Secure, SameSite cookie (with CSRF protection) and add short-lived access tokens with refresh before production.
 - Rate limiter storage is in memory. Use a shared store (e.g. Redis) if more than one API instance runs, and enable Express `trust proxy` behind a reverse proxy.
