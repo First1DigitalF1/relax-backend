@@ -925,6 +925,114 @@ await check('package writes: ADMIN only, no DELETE; fixtures inactive; seeded pa
   assert.equal(JSON.stringify(svcs), seededSvcSnapshot, 'seeded services identical');
 });
 
+// ───────────── W1 closure: public visibility of cities and branches ─────────────
+// Fixtures only (created once, found by name, never deleted, left INACTIVE):
+//   CITY_OFF  (inactive) with BRANCH_IN_OFF (active)  -> an active branch inside an inactive city
+//   CITY_EMPTY (inactive) with BRANCH_OFF (inactive)   -> switched on briefly: an active city with no active branch
+// Seeded cities and branches are only read.
+const CITY_OFF = 'zz مدينة اختبار موقوفة';
+const CITY_EMPTY = 'zz مدينة اختبار بلا فروع';
+const BRANCH_IN_OFF = 'zz فرع اختبار في مدينة موقوفة';
+const BRANCH_OFF = 'zz فرع اختبار موقوف';
+const clientToken = signTestJwt({ sub: 'smoke-client', role: 'CLIENT' });
+const staffTokenVis = signTestJwt({ sub: 'smoke-staff', role: 'STAFF' });
+
+async function ensureCity(nameAr) {
+  const all = (await call('GET', '/cities', { token })).json;
+  const found = all.find((c) => c.nameAr === nameAr);
+  if (found) {
+    const r = await call('PATCH', `/cities/${found.id}`, { token, body: { active: false } });
+    assert.equal(r.status, 200, 'admin can edit an inactive city');
+    return r.json;
+  }
+  const r = await call('POST', '/cities', { token, body: { nameAr, active: false, deliveryFee: 0, sortOrder: 999 } });
+  assert.equal(r.status, 201);
+  return r.json;
+}
+async function ensureBranch(cityId, nameAr, active) {
+  const all = (await call('GET', '/branches', { token })).json;
+  const found = all.find((b) => b.nameAr === nameAr);
+  if (found) {
+    const r = await call('PATCH', `/branches/${found.id}`, { token, body: { cityId, active } });
+    assert.equal(r.status, 200, 'admin can edit a hidden branch');
+    return r.json;
+  }
+  const r = await call('POST', '/branches', { token, body: { cityId, nameAr, phone: '+966500000000', addressAr: 'عنوان اختبار', active } });
+  assert.equal(r.status, 201);
+  return r.json;
+}
+const cityOff = await ensureCity(CITY_OFF);
+const cityEmpty = await ensureCity(CITY_EMPTY);
+const branchInOff = await ensureBranch(cityOff.id, BRANCH_IN_OFF, true);
+const branchOff = await ensureBranch(cityEmpty.id, BRANCH_OFF, false);
+const hiddenCityIds = [cityOff.id, cityEmpty.id];
+const hiddenBranchIds = [branchInOff.id, branchOff.id];
+
+/** Lists and single lookups as a caller who must NOT see the fixtures (visitor view). */
+async function assertVisitorView(callerToken, label) {
+  const cities = await call('GET', '/cities', { token: callerToken });
+  assert.equal(cities.status, 200);
+  assert.ok(cities.json.length >= 4, `${label}: seeded cities still listed`);
+  assert.ok(cities.json.every((c) => c.active === true), `${label}: only active cities`);
+  for (const id of hiddenCityIds) {
+    assert.ok(!cities.json.some((c) => c.id === id), `${label}: inactive city hidden from the list`);
+    const one = await call('GET', `/cities/${id}`, { token: callerToken });
+    assert.deepEqual([one.status, one.json], [404, { error: { code: 'CITY_NOT_FOUND' } }], `${label}: inactive city lookup`);
+  }
+  const branches = await call('GET', '/branches', { token: callerToken });
+  assert.equal(branches.status, 200);
+  assert.ok(branches.json.some((b) => b.id === 'branch-riyadh'), `${label}: seeded branch listed`);
+  assert.ok(branches.json.every((b) => b.active === true), `${label}: only active branches`);
+  for (const id of hiddenBranchIds) {
+    assert.ok(!branches.json.some((b) => b.id === id), `${label}: hidden branch absent from the list`);
+    const one = await call('GET', `/branches/${id}`, { token: callerToken });
+    assert.deepEqual([one.status, one.json], [404, { error: { code: 'BRANCH_NOT_FOUND' } }], `${label}: hidden branch lookup`);
+  }
+  const byCity = await call('GET', `/branches?cityId=${cityOff.id}`, { token: callerToken });
+  assert.deepEqual(byCity.json, [], `${label}: ?cityId of an inactive city`);
+  // Public counts only count what visitors can see.
+  for (const c of cities.json) {
+    assert.equal(c.branchesCount, branches.json.filter((b) => b.cityId === c.id).length, `${label}: branchesCount of ${c.id}`);
+  }
+}
+
+await check('cities/branches visibility: anonymous, CLIENT and STAFF see active cities and active branches of active cities only (lists + 404 lookups)', async () => {
+  await assertVisitorView(undefined, 'anonymous');
+  await assertVisitorView(clientToken, 'CLIENT');
+  await assertVisitorView(staffTokenVis, 'STAFF');
+});
+
+await check('cities/branches visibility: ADMIN sees every city and branch (inactive city, active branch in an inactive city, inactive branch)', async () => {
+  const cities = (await call('GET', '/cities', { token })).json;
+  for (const id of hiddenCityIds) {
+    assert.ok(cities.some((c) => c.id === id && c.active === false), 'inactive city listed for admin');
+    assert.equal((await call('GET', `/cities/${id}`, { token })).status, 200);
+  }
+  const branches = (await call('GET', '/branches', { token })).json;
+  for (const id of hiddenBranchIds) {
+    assert.ok(branches.some((b) => b.id === id), 'hidden branch listed for admin');
+    assert.equal((await call('GET', `/branches/${id}`, { token })).status, 200);
+  }
+  assert.deepEqual((await call('GET', `/branches?cityId=${cityOff.id}`, { token })).json.map((b) => b.id), [branchInOff.id]);
+  assert.equal(cities.find((c) => c.id === cityOff.id).branchesCount, 1, 'admin count includes the branch of an inactive city');
+});
+
+await check('active city with no active branch: listed publicly with branchesCount 0 (admin 1), no public branch for it; restored inactive', async () => {
+  try {
+    assert.equal((await call('PATCH', `/cities/${cityEmpty.id}`, { token, body: { active: true } })).status, 200);
+    const pub = (await call('GET', '/cities')).json.find((c) => c.id === cityEmpty.id);
+    assert.ok(pub, 'active city is public');
+    assert.equal(pub.branchesCount, 0, 'public count ignores the inactive branch');
+    assert.equal((await call('GET', '/cities', { token })).json.find((c) => c.id === cityEmpty.id).branchesCount, 1, 'admin count');
+    assert.equal((await call('GET', `/cities/${cityEmpty.id}`)).json.branchesCount, 0, 'public single lookup count');
+    assert.deepEqual((await call('GET', `/branches?cityId=${cityEmpty.id}`)).json, [], 'no public branch for that city');
+    assert.equal((await call('GET', `/branches/${branchOff.id}`)).status, 404, 'inactive branch of an active city is hidden');
+  } finally {
+    const r = await call('PATCH', `/cities/${cityEmpty.id}`, { token, body: { active: false } });
+    assert.equal(r.json?.active, false, 'fixture city restored to inactive');
+  }
+});
+
 /** HS256 JWT signed with the API secret, to exercise role checks without a STAFF account. */
 function signTestJwt(payload) {
   const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');

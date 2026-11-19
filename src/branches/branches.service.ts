@@ -2,6 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { AppException } from '../common/app.exception.js';
 import { ErrorCode } from '../common/error-codes.js';
 import { optionalText, rejectNullFields } from '../common/validation.js';
+import type { AuthUser } from '../auth/auth.decorators.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { BranchDto, CreateBranchDto, UpdateBranchDto } from './dto/branch.dto.js';
@@ -9,23 +10,39 @@ import type { BranchDto, CreateBranchDto, UpdateBranchDto } from './dto/branch.d
 const branchInclude = { city: true } satisfies Prisma.BranchInclude;
 type BranchWithCity = Prisma.BranchGetPayload<{ include: typeof branchInclude }>;
 
+/** What visitors may see: an active branch in an active city. */
+const PUBLIC_BRANCH = { active: true, city: { active: true } } satisfies Prisma.BranchWhereInput;
+
+const isAdmin = (user?: AuthUser) => user?.role === 'ADMIN';
+
 @Injectable()
 export class BranchesService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async list(cityId?: string): Promise<BranchDto[]> {
+  /** Visitors (anonymous, CLIENT, STAFF): active branches of active cities only. Admin token: every branch. */
+  async list(cityId?: string, user?: AuthUser): Promise<BranchDto[]> {
     const branches = await this.prisma.branch.findMany({
-      where: cityId ? { cityId } : undefined,
+      where: {
+        ...(cityId ? { cityId } : {}),
+        ...(isAdmin(user) ? {} : PUBLIC_BRANCH),
+      },
       include: branchInclude,
       orderBy: [{ city: { sortOrder: 'asc' } }, { nameAr: 'asc' }],
     });
     return branches.map(toBranchDto);
   }
 
-  async get(id: string): Promise<BranchDto> {
+  /** A hidden branch (inactive, or in an inactive city) is 404 for visitors. */
+  async get(id: string, user?: AuthUser): Promise<BranchDto> {
+    return toBranchDto(await this.find(id, isAdmin(user)));
+  }
+
+  private async find(id: string, admin: boolean): Promise<BranchWithCity> {
     const branch = await this.prisma.branch.findUnique({ where: { id }, include: branchInclude });
-    if (!branch) throw new AppException(ErrorCode.BRANCH_NOT_FOUND, HttpStatus.NOT_FOUND);
-    return toBranchDto(branch);
+    if (!branch || (!admin && !(branch.active && branch.city.active))) {
+      throw new AppException(ErrorCode.BRANCH_NOT_FOUND, HttpStatus.NOT_FOUND);
+    }
+    return branch;
   }
 
   async create(dto: CreateBranchDto): Promise<BranchDto> {
@@ -49,7 +66,7 @@ export class BranchesService {
 
   async update(id: string, dto: UpdateBranchDto): Promise<BranchDto> {
     rejectNullFields(dto, ['cityId', 'nameAr', 'phone', 'addressAr', 'active']);
-    await this.get(id);
+    await this.find(id, true); // admin route: hidden branches are editable
     if (dto.cityId) await this.assertCity(dto.cityId);
     const branch = await this.prisma.branch.update({
       where: { id },

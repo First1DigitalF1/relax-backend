@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiCreatedResponse, ApiOkResponse, ApiQuery, ApiTags } from '@nestjs/swagger';
-import { Public, Roles } from '../auth/auth.decorators.js';
+import { CurrentUser, Public, Roles, type AuthUser } from '../auth/auth.decorators.js';
 import { ApiAuthErrors, ApiNotFoundError, ApiValidationError } from '../common/swagger.js';
 import { BranchesService } from './branches.service.js';
 import { BranchDto, CreateBranchDto, UpdateBranchDto } from './dto/branch.dto.js';
@@ -10,21 +10,24 @@ import { BranchDto, CreateBranchDto, UpdateBranchDto } from './dto/branch.dto.js
 export class BranchesController {
   constructor(private readonly branches: BranchesService) {}
 
-  /** Public: storefront and booking flow need branches. Small table, so not paginated. */
+  /**
+   * Public: storefront and booking flow need branches. Small table, so not paginated.
+   * Visitors (anonymous, CLIENT, STAFF) get active branches of active cities only; an admin token gets all.
+   */
   @Public()
   @Get()
   @ApiQuery({ name: 'cityId', required: false })
   @ApiOkResponse({ type: [BranchDto] })
-  list(@Query('cityId') cityId?: string): Promise<BranchDto[]> {
-    return this.branches.list(cityId);
+  list(@Query('cityId') cityId?: string, @CurrentUser() user?: AuthUser): Promise<BranchDto[]> {
+    return this.branches.list(cityId, user);
   }
 
   @Public()
   @Get(':id')
   @ApiOkResponse({ type: BranchDto })
-  @ApiNotFoundError('BRANCH_NOT_FOUND')
-  get(@Param('id') id: string): Promise<BranchDto> {
-    return this.branches.get(id);
+  @ApiNotFoundError('BRANCH_NOT_FOUND (also for branches hidden from visitors)')
+  get(@Param('id') id: string, @CurrentUser() user?: AuthUser): Promise<BranchDto> {
+    return this.branches.get(id, user);
   }
 
   /** Errors: CITY_NOT_FOUND (400) when cityId does not exist. */

@@ -51,10 +51,10 @@
 |---|---|---|
 | S1 | Services schema + seed + read API + admin POST/PATCH (scalars + categoryId); frontend read path | Done |
 | S2 | Service add/edit forms (admin) + `GET /service-categories` (read) | Done |
-| S3 | Add-on management (per-service add-ons: create/edit/deactivate, order) | Planned |
-| S4 | Benefits/includes management (service highlights, Ar/En, order) | Planned |
-| S5 | Category management (create/edit/deactivate, order) | Planned |
-| S6 | Packages: bundle of services, fixed price, optional `originalPrice`, total duration, active/popular, `sortOrder` | Planned |
+| S3 | Add-on management (per-service add-ons: create/edit/deactivate, order) | Done (built as S3B) |
+| S4 | Benefits/includes management (service highlights, Ar/En, order) | Done (built as S3A) |
+| S5 | Category management (create/edit/deactivate, order) | Done (built as S4) |
+| S6 | Packages: bundle of services, fixed price, optional `originalPrice`, total duration, active/popular, `sortOrder` | Done (built as S5A + S5B) |
 | S7 | Package pricing inside orders/quote | Not a new slice: part of W4 (`/orders/quote`) |
 
 **Deferred explicitly:** a package validity period and usage-count/redemption credits belong to a later **purchases** slice, after payments. No such columns exist in W1.
@@ -193,6 +193,34 @@
 - **Results:** `test:packages` 12/12. Smoke, one run: **53/53**. A read-only DB snapshot of seeded `service_packages`, `service_package_items` and `services` rows (every column including `updated_at`) is **identical before and after** the smoke run. Packages parity 3/3.
 - **Not covered by an HTTP test:** a real duplicate-slug *race* would need two packages and would leave a permanent record. R2 is covered by the unit check on the real error shape instead.
 
+### W1 Slice 5B, Steps 2–4 (frontend, 2026-11-19)
+- Package data layer and mock parity (`c76510f`); admin package management UI (`42ac3d4`); integration check and a fix that refreshes package availability after a service or category is saved (`7e899a7`). Details are in `frontend/PROGRESS.md`. **Slice 5B is closed.**
+
+### W1 closure: public visibility of cities and branches (2026-11-19)
+- **Decision:** visitors see active rows only; admins see everything. This matches the catalog rule.
+  - `GET /cities` and `GET /cities/:id`: anonymous, CLIENT and STAFF callers get active cities only, and `branchesCount` counts active branches only. An inactive city is 404 `CITY_NOT_FOUND`.
+  - `GET /branches[?cityId]` and `GET /branches/:id`: those callers get only active branches **in an active city**. A hidden branch is 404 `BRANCH_NOT_FOUND`.
+  - An admin token gets every row, as before (same optional-token pattern as services and packages). Admin writes and their permissions are unchanged; PATCH still finds inactive rows.
+  - No schema, migration or seed change.
+- **Frontend:**
+  - `BookingPage` and `HomePage` also filter on `active`, which covers mock mode and an admin browsing the storefront.
+  - The booking page no longer falls back to another city's branch. A city without an active branch shows "غير متاح حالياً" and blocks continuing, and confirming re-checks this.
+  - Admin screens are unchanged and still get every row.
+- **Smoke: 56/56** (3 new checks):
+  - anonymous, CLIENT and STAFF views: lists, `?cityId` of an inactive city, single lookups (404), and `branchesCount` equal to the visible branches;
+  - the admin view: every row, with the count including the branch of an inactive city;
+  - an active city with no active branch: public count 0 vs admin 1, no public branch, and an inactive branch of an active city is 404.
+- **Fixtures** (created once, found by name, never deleted; none visible to visitors):
+  - cities "zz مدينة اختبار موقوفة" and "zz مدينة اختبار بلا فروع", both inactive (the second is switched on only inside its check and restored in `finally`);
+  - branch "zz فرع اختبار موقوف", inactive;
+  - branch "zz فرع اختبار في مدينة موقوفة", intentionally **active**, inside the inactive city, so it stays hidden from visitors.
+- **Headless Chrome against the real API: 7/7.**
+  - Admin: the cities page still lists inactive cities and hidden branches.
+  - Visitor: the home page city count and the booking dropdown hold active cities only.
+  - An active city with no branch shows the unavailable banner and blocks continuing, with no overflow at 375 px.
+- **DB:** apart from the 4 new fixture rows, no values changed. The existing W0 smoke checks still move `updated_at` on `city-dammam` and `branch-makkah` (values are restored).
+- **W1 (catalog) is closed.**
+
 ## Before production (must do)
 - **The JWT is stored in localStorage** (`frontend/src/stores/authStore.ts`). Move it to an httpOnly, Secure, SameSite cookie (with CSRF protection) and add short-lived access tokens with refresh before production.
 - Rate limiter storage is in memory. Use a shared store (e.g. Redis) if more than one API instance runs, and enable Express `trust proxy` behind a reverse proxy.
@@ -201,7 +229,6 @@
 - **Frontend VAT bug** (do not fix until `/orders/quote` exists, W4): VAT is computed as `total × 0.15` on a VAT-inclusive total, which overstates it (should be ×15/115). Locations: `src/lib/api.ts` `recalculateOrderTotals` + `createOrder` + `checkoutPosOrder`, `AdminPosPage.tsx:114`, `NewOrderModal.tsx:~618`. Fix: show server-computed totals.
 - `BookingPage.tsx:77` duplicates coupon logic client-side, including hard-coded codes (W4).
 - `branches.staffCount` returns 0 until the staff module exists (W2). The cities page shows 0 in real mode.
-- `GET /cities` and `GET /branches` are public and include inactive rows (same as the mock). Decide in W1 whether the storefront should only see active rows.
 - **Auth hardening:** validate the session with `/auth/me` on app load. Cookie auth is listed under "Before production".
 - **`admin:set-password`:** the hidden interactive prompt was not tested (no TTY in the agent shell). The `NEW_ADMIN_PASSWORD` path was tested.
 - The plaintext mock passwords in `frontend/src/data/users.ts` stay until staff/client auth goes live (W2/W3). The mock admin entry stays for mock mode only.
@@ -209,4 +236,4 @@
 - **Payment gateway:** verify SAR support before choosing the sandbox gateway (W4).
 
 ## Next
-W1: catalog (services, add-ons, packages) + public pages.
+W1 is closed. Next per the wave plan (`docs/RECON_REPORT.md` §10): W2 (staff, schedules, holidays), starting with a read-only discovery and the open decisions (staff identity, schedule model, commission storage, holiday scope, cached counters).
