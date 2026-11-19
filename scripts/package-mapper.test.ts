@@ -13,6 +13,12 @@ import {
   toPackageDto,
   type PackageRow,
 } from '../src/packages/package-mapper.js';
+import {
+  isOriginalPriceValid,
+  isPackageSlugConflict,
+  needsAvailabilityCheck,
+  unavailableServiceIds,
+} from '../src/packages/package-rules.js';
 
 const D = (n: number) => new Prisma.Decimal(n);
 const svc = (id: string, over: Partial<PackageRow['items'][number]['service']> = {}) => ({
@@ -106,6 +112,73 @@ t('admin shape: services with availability, informational totals, hasUnavailable
   assert.equal(dto.servicesTotalDuration, 105);
   assert.equal(dto.hasUnavailableServices, true);
   assert.equal(dto.durationMinutes, 120, 'duration stays the admin value (D4)');
+});
+
+// ───────────── W1 S5B: write rules (package-rules.ts) ─────────────
+t('D2: originalPrice must be strictly greater than price; null is allowed', () => {
+  assert.equal(isOriginalPriceValid(499, 578), true);
+  assert.equal(isOriginalPriceValid(499, null), true);
+  assert.equal(isOriginalPriceValid(499, 499), false);
+  assert.equal(isOriginalPriceValid(499, 450), false);
+  assert.equal(isOriginalPriceValid(0, 0.01), true);
+});
+
+t('unavailableServiceIds: inactive service or inactive category, in input order', () => {
+  assert.deepEqual(
+    unavailableServiceIds([
+      { id: 'a', active: true, categoryActive: true },
+      { id: 'b', active: false, categoryActive: true },
+      { id: 'c', active: true, categoryActive: false },
+    ]),
+    ['b', 'c'],
+  );
+  assert.deepEqual(unavailableServiceIds([{ id: 'a', active: true, categoryActive: true }]), []);
+});
+
+t('Q1/Q3: availability is checked only when activating, or changing services while ending up active', () => {
+  const check = (wasActive: boolean, willBeActive: boolean, servicesChanged: boolean) =>
+    needsAvailabilityCheck({ wasActive, willBeActive, servicesChanged });
+  assert.equal(check(false, true, false), true, 'activation');
+  assert.equal(check(false, true, true), true, 'create active / activate with new services');
+  assert.equal(check(true, true, true), true, 'services changed on an active package');
+  assert.equal(check(true, true, false), false, 'edit other fields of an active (possibly hidden) package: allowed (Q1)');
+  assert.equal(check(false, false, true), false, 'inactive draft may contain unavailable services (Q3)');
+  assert.equal(check(true, false, false), false, 'deactivation never blocked');
+});
+
+t('R2: isPackageSlugConflict matches only a P2002 on the package slug (real adapter-pg shape + classic shape)', () => {
+  // Shape captured from a real duplicate-slug INSERT through @prisma/adapter-pg (the INSERT was rejected; no row written).
+  const realAdapterError = {
+    code: 'P2002',
+    meta: {
+      driverAdapterError: {
+        name: 'DriverAdapterError',
+        cause: {
+          originalCode: '23505',
+          kind: 'UniqueConstraintViolation',
+          constraint: { index: 'service_packages_slug_key' },
+          table: 'service_packages',
+        },
+      },
+      modelName: 'ServicePackage',
+    },
+  };
+  assert.equal(isPackageSlugConflict(realAdapterError), true);
+  assert.equal(isPackageSlugConflict({ code: 'P2002', meta: { modelName: 'ServicePackage', target: ['slug'] } }), true);
+  // Not matched: other models, other unique indexes on the same table, other error codes, non-errors.
+  assert.equal(isPackageSlugConflict({ code: 'P2002', meta: { modelName: 'Service', target: ['slug'] } }), false);
+  assert.equal(
+    isPackageSlugConflict({
+      code: 'P2002',
+      meta: { modelName: 'ServicePackageItem', driverAdapterError: { cause: { table: 'service_package_items',
+        constraint: { index: 'service_package_items_package_id_service_id_key' } } } },
+    }),
+    false,
+  );
+  assert.equal(isPackageSlugConflict({ code: 'P2002', meta: { modelName: 'ServicePackage', target: ['other'] } }), false);
+  assert.equal(isPackageSlugConflict({ code: 'P2025', meta: { modelName: 'ServicePackage', target: ['slug'] } }), false);
+  assert.equal(isPackageSlugConflict(null), false);
+  assert.equal(isPackageSlugConflict(new Error('x')), false);
 });
 
 console.log(`\n${passed} checks passed`);

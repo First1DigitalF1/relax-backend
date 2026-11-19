@@ -150,6 +150,49 @@
   - Smoke, one run: **44/44**. The 4 new package checks cover the contract, current names, membership and order, detail by id and slug, 404, no write/DELETE routes, admin fields, and an inactive service hiding `pkg-1`. For that last check, seeded `srv-8` is deactivated for a moment and always restored.
   - `npm run seed:parity`: **packages 3/3 exact**. Services still report `srv-7` (manual admin edits, known).
 
+### W1 Slice 5B, Step 1: package write API (backend only) (2026-11-19)
+- **No migration:** the S5A schema already had every field.
+- **Endpoints** (ADMIN only, Swagger documented, **no DELETE**):
+  - `POST /api/v1/packages` → 201 (admin shape). Default `sortOrder` places it after the last package; `active` defaults to true.
+  - `PATCH /api/v1/packages/:id`, partial. `serviceIds`, when sent, **replaces the ordered membership in one Prisma transaction**: only the link rows in `service_package_items` are deleted and recreated, never services or packages.
+  - `PUT /api/v1/packages/order` with `{ ids[] }`. The list must be exactly every package id; they get `sortOrder` 1..n atomically.
+- **Validation** (field checks in `dto/package-write.dto.ts`, business rules in `package-rules.ts` + `PackagesService`):
+  - slug in kebab-case and unique (`PACKAGE_SLUG_TAKEN`, 409);
+  - `nameAr` and `descriptionAr` required and trimmed; `badgeAr`/`badgeEn` at most 60 characters;
+  - price ≥ 0 with at most 2 decimals;
+  - **D2:** `originalPrice` either null or greater than `price`, checked on the resulting values, including against the stored value (`PACKAGE_ORIGINAL_PRICE_INVALID`);
+  - duration a whole number from 15 to 1440;
+  - **D3:** at least 2 services (`PACKAGE_MIN_SERVICES`), unique (`VALIDATION_FAILED`/`arrayUnique`), existing (`PACKAGE_SERVICE_NOT_FOUND` with `missingServiceIds`);
+  - `null` on required fields → 400; unknown fields → 400.
+- **Activation:**
+  - **Q3:** inactive draft packages may contain unavailable services.
+  - Activating (creating active, or switching inactive → active), or changing services on a package that ends up active, requires every service to be available. Otherwise 400 `PACKAGE_HAS_INACTIVE_SERVICES` with `unavailableServiceIds`.
+  - **Q1:** an active package whose service becomes unavailable later is not auto-deactivated (it's hidden from visitors), and its other fields can still be edited.
+  - **Q2:** no rule tying the price to the services' total.
+- **Unchanged:** public read behaviour and contracts; the services, categories, cart, booking and checkout modules; seeded packages.
+- **Tests:**
+  - `npm run test:packages`: **11/11** (8 from S5A + 3 rule checks).
+  - Smoke, one run: **50/50**. The S5A "no write routes" check became "no DELETE route". Six new checks cover create (inactive draft with an unavailable service), every validation code, the update round-trip including originalPrice null and the ordered service replacement, activation rules and Q1, reorder (mismatch, plus a same-order PUT that doesn't change seeded values), and 401/403 with seeded `pkg-1..3` compared before and after.
+  - `npm run seed:parity`: packages 3/3 exact (services still report the known `srv-7` manual edits).
+- **Smoke fixtures:**
+  - The fixed test package `zz-smoke-package` stays inactive. For the activation check it, and `zz-smoke-service`, are switched on for a moment and always switched back off.
+  - **Real reordering of packages is not exercised by smoke:** a full reorder would rewrite the seeded packages' `sortOrder`. It will be exercised by the frontend mock-mode tests in Step 2.
+
+#### Step 1 pre-commit fixes (after the read-only review)
+- **R1, concurrent service-list replacement:** `update()` now runs entirely inside one interactive transaction, starting with `SELECT id FROM service_packages WHERE id = $1 FOR UPDATE`. All reads and checks (existence, slug, D2, services, activation) happen after the lock, so two simultaneous replacements on the same package run one after another and never merge. Field updates and link replacement stay in that one transaction.
+- **R2, duplicate slug race:** a Prisma `P2002` on the package slug is mapped to 409 `PACKAGE_SLUG_TAKEN` (`isPackageSlugConflict` in `package-rules.ts`). It matches the real adapter-pg shape (`meta.driverAdapterError.cause.constraint.index = "service_packages_slug_key"`, captured from a rejected INSERT that wrote nothing) and the classic `meta.target` shape. Other unique violations are rethrown unchanged.
+- **R4, reorder:** only rows whose `sortOrder` actually changes are updated (atomically). Re-sending the current order performs no writes and leaves `updated_at` untouched.
+- **Create order of checks:** services and activation are now checked before the slug, so a refused activation never depends on the slug.
+- **Smoke rework:**
+  - The S5A check that toggled seeded `srv-8` is replaced by a read-only consistency check (public list = admin packages that are active with no unavailable services; every hidden one returns 404).
+  - The S5B checks start by resetting `zz-smoke-package` to a known baseline. Every mutating check uses `try/finally` with cleanup steps that each run even if another fails. `zz-smoke-service` is restored to the state captured before the block.
+  - Activation success uses seeded `srv-1`/`srv-2`, which are only read; only the Q1 check toggles the test service.
+  - The "create active" refusal reuses the existing fixture slug, so it can never create a record.
+  - New R1 concurrency check: 5 rounds of simultaneous replacements, which never merge.
+  - The final check compares the seeded package and service API output with a snapshot, and confirms the fixtures are inactive and no stray packages exist.
+- **Results:** `test:packages` 12/12. Smoke, one run: **53/53**. A read-only DB snapshot of seeded `service_packages`, `service_package_items` and `services` rows (every column including `updated_at`) is **identical before and after** the smoke run. Packages parity 3/3.
+- **Not covered by an HTTP test:** a real duplicate-slug *race* would need two packages and would leave a permanent record. R2 is covered by the unit check on the real error shape instead.
+
 ## Before production (must do)
 - **The JWT is stored in localStorage** (`frontend/src/stores/authStore.ts`). Move it to an httpOnly, Secure, SameSite cookie (with CSRF protection) and add short-lived access tokens with refresh before production.
 - Rate limiter storage is in memory. Use a shared store (e.g. Redis) if more than one API instance runs, and enable Express `trust proxy` behind a reverse proxy.

@@ -666,7 +666,7 @@ await check('public GET /packages: seeded ids in seed order, SpaPackage contract
   assert.equal(pkg1.badgeText, 'الأكثر اختياراً');
 });
 
-await check('package detail by id and by slug; unknown -> 404 PACKAGE_NOT_FOUND; no write/DELETE routes', async () => {
+await check('package detail by id and by slug; unknown -> 404 PACKAGE_NOT_FOUND; no DELETE route', async () => {
   const byId = await call('GET', '/packages/pkg-2');
   const bySlug = await call('GET', '/packages/full-spa-day');
   assert.equal(byId.status, 200);
@@ -674,9 +674,8 @@ await check('package detail by id and by slug; unknown -> 404 PACKAGE_NOT_FOUND;
   const missing = await call('GET', '/packages/nope');
   assert.equal(missing.status, 404);
   assert.equal(missing.json.error.code, 'PACKAGE_NOT_FOUND');
-  for (const [method, path] of [['DELETE', '/packages/pkg-1'], ['POST', '/packages'], ['PATCH', '/packages/pkg-1'], ['PUT', '/packages/order']]) {
-    assert.equal((await call(method, path, { token, body: {} })).status, 404, `${method} ${path} must not exist in S5A`);
-  }
+  // S5B added POST/PATCH/PUT (checked below); hard delete must still not exist.
+  assert.equal((await call('DELETE', '/packages/pkg-1', { token })).status, 404, 'DELETE /packages/:id must not exist');
 });
 
 await check('admin GET /packages: all packages + services availability, totals, hasUnavailableServices', async () => {
@@ -690,25 +689,240 @@ await check('admin GET /packages: all packages + services availability, totals, 
   assert.equal(pkg1.hasUnavailableServices, pkg1.services.some((s) => !s.available));
 });
 
-await check('package with an inactive service: hidden from visitors (list + detail), flagged for admin; service restored', async () => {
-  // srv-8 belongs to pkg-1. Deactivate briefly, always restore.
-  const before = await call('GET', '/services/srv-8', { token });
-  assert.equal(before.json.active, true, 'precondition: srv-8 active');
-  try {
-    assert.equal((await call('PATCH', '/services/srv-8', { token, body: { active: false } })).status, 200);
-    const pub = await call('GET', '/packages');
-    assert.equal(pub.json.some((p) => p.id === 'pkg-1'), false);
-    assert.ok(pub.json.some((p) => p.id === 'pkg-2'), 'other packages unaffected');
-    assert.equal((await call('GET', '/packages/relax-escape')).status, 404);
-    const admin = await call('GET', '/packages/pkg-1', { token });
-    assert.equal(admin.status, 200);
-    assert.equal(admin.json.hasUnavailableServices, true);
-    assert.deepEqual(admin.json.services.find((s) => s.id === 'srv-8'), { ...admin.json.services.find((s) => s.id === 'srv-8'), active: false, available: false });
-  } finally {
-    await call('PATCH', '/services/srv-8', { token, body: { active: true } });
+await check('package visibility is consistent (read only): public list = active packages without unavailable services', async () => {
+  // Replaces the S5A check that toggled seeded srv-8. Seeded services/packages are only read here; the
+  // "service becomes unavailable -> package hidden" case is exercised on the test fixtures in the S5B Q1 check.
+  const [pub, admin] = await Promise.all([call('GET', '/packages'), call('GET', '/packages', { token })]);
+  const expected = admin.json.filter((p) => p.active && !p.hasUnavailableServices).map((p) => p.id);
+  assert.deepEqual(pub.json.map((p) => p.id), expected);
+  for (const p of admin.json.filter((x) => !expected.includes(x.id))) {
+    assert.equal((await call('GET', `/packages/${p.slug}`)).status, 404, `${p.slug} hidden from visitors`);
   }
-  assert.equal((await call('GET', '/services/srv-8', { token })).json.active, true, 'srv-8 restored');
-  assert.ok((await call('GET', '/packages')).json.some((p) => p.id === 'pkg-1'), 'pkg-1 public again');
+});
+
+// ───────────── W1 S5B: package writes ─────────────
+// Fixtures only: `zz-smoke-package` (kept inactive) and `zz-smoke-service` (restored to its original state).
+// Seeded packages and services are only read; they are snapshotted here and compared at the end.
+const SMOKE_PKG_SLUG = 'zz-smoke-package';
+const seededPkgSnapshot = JSON.stringify((await call('GET', '/packages', { token })).json.filter((p) => p.id.startsWith('pkg-')));
+const seededSvcSnapshot = JSON.stringify((await call('GET', '/services', { token })).json.filter((s) => s.id.startsWith('srv-')));
+const PKG_BASELINE = {
+  nameAr: 'باقة اختبار', nameEn: null, descriptionAr: 'وصف باقة الاختبار', descriptionEn: null, badgeAr: null, badgeEn: null,
+  price: 300, originalPrice: 400, durationMinutes: 90, featured: false, active: false,
+};
+const smokeSvcOriginalActive = (await call('GET', `/services/${smokeServiceId}`, { token })).json.active;
+let smokePkgId;
+
+/** Runs every cleanup step even if an earlier one fails; rethrows the first failure afterwards. */
+async function cleanup(...steps) {
+  const errors = [];
+  for (const step of steps) {
+    try {
+      await step();
+    } catch (e) {
+      errors.push(e);
+    }
+  }
+  if (errors.length) throw errors[0];
+}
+/** Baseline: inactive, known fields, services [zz-smoke-service, srv-1]. Valid in any state (inactive => no activation check). */
+const restorePackageBaseline = async () => {
+  const r = await call('PATCH', `/packages/${smokePkgId}`, { token, body: { ...PKG_BASELINE, serviceIds: [smokeServiceId, 'srv-1'] } });
+  if (r.status !== 200) throw new Error(`zz-smoke-package baseline restore failed: ${r.status} ${JSON.stringify(r.json)}`);
+};
+const restoreSmokeService = async () => {
+  const r = await call('PATCH', `/services/${smokeServiceId}`, { token, body: { active: smokeSvcOriginalActive } });
+  if (r.status !== 200) throw new Error(`zz-smoke-service restore failed: ${r.status} ${JSON.stringify(r.json)}`);
+};
+
+await check('fixture: create inactive draft with an unavailable service (Q3) -> 201, or 409 if it exists; reset to baseline', async () => {
+  const c = await call('POST', '/packages', {
+    token,
+    body: { ...PKG_BASELINE, nameAr: '  باقة اختبار  ', slug: SMOKE_PKG_SLUG, serviceIds: [smokeServiceId, 'srv-1'] },
+  });
+  if (c.status === 201) {
+    assert.equal(c.json.nameAr, 'باقة اختبار', 'trimmed');
+    assert.equal(c.json.active, false);
+    assert.equal(c.json.hasUnavailableServices, true, 'draft may contain an unavailable service');
+    console.log('      (created fresh)');
+  } else {
+    assert.equal(c.status, 409);
+    assert.equal(c.json.error.code, 'PACKAGE_SLUG_TAKEN');
+    console.log('      (already existed from a previous run)');
+  }
+  smokePkgId = (await call('GET', `/packages/${SMOKE_PKG_SLUG}`, { token })).json.id;
+  assert.ok(smokePkgId);
+  await restorePackageBaseline(); // known starting values for every check below, whatever a previous run left
+  const base = (await call('GET', `/packages/${smokePkgId}`, { token })).json;
+  assert.deepEqual([base.active, base.price, base.originalPrice, base.serviceIds], [false, 300, 400, [smokeServiceId, 'srv-1']]);
+  assert.equal((await call('GET', `/packages/${SMOKE_PKG_SLUG}`)).status, 404, 'inactive package hidden from visitors');
+});
+
+await check('package validation codes (slug, D2 price on final values, D3 services, decimals, duration, null, unknown field)', async () => {
+  try {
+    const dupSlug = await call('POST', '/packages', {
+      token,
+      body: { ...PKG_BASELINE, slug: 'relax-escape', serviceIds: [smokeServiceId, 'srv-1'] },
+    });
+    assert.equal(dupSlug.status, 409);
+    assert.equal(dupSlug.json.error.code, 'PACKAGE_SLUG_TAKEN');
+    const badSlug = await call('POST', '/packages', { token, body: { ...PKG_BASELINE, slug: 'Bad Slug', serviceIds: ['srv-1', 'srv-2'] } });
+    assert.deepEqual(badSlug.json.error.details.fields, [{ field: 'slug', errors: ['matches'] }]);
+    const origEq = await call('PATCH', `/packages/${smokePkgId}`, { token, body: { price: 400, originalPrice: 400 } });
+    assert.equal(origEq.json.error.code, 'PACKAGE_ORIGINAL_PRICE_INVALID');
+    const priceAboveStoredOrig = await call('PATCH', `/packages/${smokePkgId}`, { token, body: { price: 500 } });
+    assert.equal(priceAboveStoredOrig.json.error.code, 'PACKAGE_ORIGINAL_PRICE_INVALID', 'checked against the stored originalPrice (400)');
+    const origBelowStoredPrice = await call('PATCH', `/packages/${smokePkgId}`, { token, body: { originalPrice: 250 } });
+    assert.equal(origBelowStoredPrice.json.error.code, 'PACKAGE_ORIGINAL_PRICE_INVALID', 'checked against the stored price (300)');
+    const oneService = await call('PATCH', `/packages/${smokePkgId}`, { token, body: { serviceIds: ['srv-1'] } });
+    assert.equal(oneService.json.error.code, 'PACKAGE_MIN_SERVICES');
+    const dup = await call('PATCH', `/packages/${smokePkgId}`, { token, body: { serviceIds: ['srv-1', 'srv-1'] } });
+    assert.deepEqual(dup.json.error.details.fields, [{ field: 'serviceIds', errors: ['arrayUnique'] }]);
+    const unknown = await call('PATCH', `/packages/${smokePkgId}`, { token, body: { serviceIds: ['srv-1', 'srv-nope'] } });
+    assert.equal(unknown.json.error.code, 'PACKAGE_SERVICE_NOT_FOUND');
+    assert.deepEqual(unknown.json.error.details.missingServiceIds, ['srv-nope']);
+    const decimals = await call('PATCH', `/packages/${smokePkgId}`, { token, body: { price: 10.555 } });
+    assert.equal(decimals.json.error.details.fields[0].field, 'price');
+    const duration = await call('PATCH', `/packages/${smokePkgId}`, { token, body: { durationMinutes: 10 } });
+    assert.deepEqual(duration.json.error.details.fields, [{ field: 'durationMinutes', errors: ['min'] }]);
+    assert.equal((await call('PATCH', `/packages/${smokePkgId}`, { token, body: { nameAr: null } })).status, 400);
+    assert.equal((await call('PATCH', `/packages/${smokePkgId}`, { token, body: { serviceIds: null } })).status, 400);
+    assert.equal((await call('PATCH', `/packages/${smokePkgId}`, { token, body: { savings: 5 } })).status, 400);
+    const missingPkg = await call('PATCH', '/packages/nope', { token, body: { nameAr: 'اسم' } });
+    assert.equal(missingPkg.status, 404);
+    assert.equal(missingPkg.json.error.code, 'PACKAGE_NOT_FOUND');
+  } finally {
+    await cleanup(restorePackageBaseline);
+  }
+});
+
+await check('package update round-trip: fields, money 2dp, originalPrice null, ordered service replacement', async () => {
+  try {
+    const u = await call('PATCH', `/packages/${smokePkgId}`, {
+      token,
+      body: { nameAr: `باقة معدلة ${stamp}`, nameEn: 'Test package', badgeAr: 'شارة', price: 250.5, originalPrice: 300.75,
+        durationMinutes: 120, featured: true, serviceIds: ['srv-2', smokeServiceId, 'srv-1'] },
+    });
+    assert.equal(u.status, 200);
+    assert.equal(u.json.nameAr, `باقة معدلة ${stamp}`);
+    assert.equal(u.json.badgeText, 'شارة');
+    assert.equal(u.json.price, 250.5);
+    assert.equal(u.json.originalPrice, 300.75);
+    assert.equal(u.json.savings, 50.25);
+    assert.equal(u.json.featured, true);
+    assert.deepEqual(u.json.serviceIds, ['srv-2', smokeServiceId, 'srv-1'], 'replaced in the given order');
+    const cleared = await call('PATCH', `/packages/${smokePkgId}`, { token, body: { originalPrice: null, badgeAr: null } });
+    assert.equal('originalPrice' in cleared.json, false, 'explicit null removes originalPrice');
+    assert.equal(cleared.json.savings, 0);
+    assert.equal(cleared.json.badgeText, '');
+    const omitted = await call('PATCH', `/packages/${smokePkgId}`, { token, body: { durationMinutes: 100 } });
+    assert.equal(omitted.json.nameAr, `باقة معدلة ${stamp}`, 'omitted fields keep their values');
+    assert.equal(omitted.json.featured, true);
+  } finally {
+    await cleanup(restorePackageBaseline);
+  }
+});
+
+await check('activation refused with an unavailable service (PATCH and create); no record is ever created', async () => {
+  try {
+    const blocked = await call('PATCH', `/packages/${smokePkgId}`, { token, body: { active: true } });
+    assert.equal(blocked.status, 400);
+    assert.equal(blocked.json.error.code, 'PACKAGE_HAS_INACTIVE_SERVICES');
+    assert.deepEqual(blocked.json.error.details.unavailableServiceIds, [smokeServiceId]);
+    // Uses the EXISTING fixture slug: the activation check runs before the slug check, and if it ever regressed the
+    // request would still fail with PACKAGE_SLUG_TAKEN, so this can never create a package.
+    const createActive = await call('POST', '/packages', {
+      token,
+      body: { ...PKG_BASELINE, slug: SMOKE_PKG_SLUG, active: true, serviceIds: [smokeServiceId, 'srv-1'] },
+    });
+    assert.equal(createActive.status, 400);
+    assert.equal(createActive.json.error.code, 'PACKAGE_HAS_INACTIVE_SERVICES');
+  } finally {
+    await cleanup(restorePackageBaseline);
+  }
+});
+
+await check('activation succeeds with two available seeded services (read only); changing to an unavailable set while active is refused', async () => {
+  try {
+    const on = await call('PATCH', `/packages/${smokePkgId}`, { token, body: { serviceIds: ['srv-1', 'srv-2'], active: true } });
+    assert.equal(on.status, 200);
+    assert.equal(on.json.active, true);
+    assert.equal((await call('GET', `/packages/${SMOKE_PKG_SLUG}`)).status, 200, 'public once active and all services available');
+    const swapBlocked = await call('PATCH', `/packages/${smokePkgId}`, { token, body: { serviceIds: [smokeServiceId, 'srv-2'] } });
+    assert.equal(swapBlocked.json.error.code, 'PACKAGE_HAS_INACTIVE_SERVICES', 'service change re-checked while active');
+    assert.equal((await call('PATCH', `/packages/${smokePkgId}`, { token, body: { nameAr: `باقة مفعلة ${stamp}` } })).status, 200);
+  } finally {
+    await cleanup(restorePackageBaseline);
+  }
+});
+
+await check('Q1: a service becomes unavailable after activation -> package stays active, hidden, still editable (fixture service)', async () => {
+  // Needs a service inside an ACTIVE package to become unavailable afterwards. Only the test service is used for this,
+  // so no seeded service is ever modified; its original state is restored in `finally`.
+  try {
+    assert.equal((await call('PATCH', `/services/${smokeServiceId}`, { token, body: { active: true } })).status, 200);
+    const on = await call('PATCH', `/packages/${smokePkgId}`, { token, body: { serviceIds: ['srv-1', smokeServiceId], active: true } });
+    assert.equal(on.status, 200);
+    assert.equal((await call('PATCH', `/services/${smokeServiceId}`, { token, body: { active: false } })).status, 200);
+    assert.equal((await call('GET', `/packages/${SMOKE_PKG_SLUG}`)).status, 404, 'hidden from visitors');
+    const admin = await call('GET', `/packages/${smokePkgId}`, { token });
+    assert.equal(admin.json.active, true, 'not auto-deactivated');
+    assert.equal(admin.json.hasUnavailableServices, true);
+    assert.equal((await call('PATCH', `/packages/${smokePkgId}`, { token, body: { nameAr: `باقة مخفية ${stamp}` } })).status, 200);
+  } finally {
+    await cleanup(restorePackageBaseline, restoreSmokeService);
+  }
+});
+
+await check('R1 concurrency: simultaneous service-list replacements never merge (5 rounds)', async () => {
+  const A = ['srv-1', 'srv-2'];
+  const B = ['srv-5', 'srv-6'];
+  try {
+    for (let round = 0; round < 5; round++) {
+      const [ra, rb] = await Promise.all([
+        call('PATCH', `/packages/${smokePkgId}`, { token, body: { serviceIds: A } }),
+        call('PATCH', `/packages/${smokePkgId}`, { token, body: { serviceIds: B } }),
+      ]);
+      assert.deepEqual([ra.status, rb.status], [200, 200]);
+      const final = (await call('GET', `/packages/${smokePkgId}`, { token })).json.serviceIds;
+      assert.ok(JSON.stringify(final) === JSON.stringify(A) || JSON.stringify(final) === JSON.stringify(B),
+        `round ${round}: expected exactly one list, got ${JSON.stringify(final)}`);
+    }
+  } finally {
+    await cleanup(restorePackageBaseline);
+  }
+});
+
+await check('package reorder: mismatch -> 400; same-order PUT returns the current order and writes nothing', async () => {
+  const before = (await call('GET', '/packages', { token })).json;
+  const ids = before.map((p) => p.id);
+  const bad = await call('PUT', '/packages/order', { token, body: { ids: ids.slice(1) } });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.json.error.code, 'PACKAGE_ORDER_MISMATCH');
+  // Only rows whose sortOrder changes are written; with contiguous 1..n values this PUT changes nothing.
+  // (A real reorder would rewrite seeded sortOrder values and is not exercised here.)
+  if (before.every((p, i) => p.sortOrder === i + 1)) {
+    const same = await call('PUT', '/packages/order', { token, body: { ids } });
+    assert.equal(same.status, 200);
+    assert.deepEqual(same.json.map((p) => [p.id, p.sortOrder]), before.map((p) => [p.id, p.sortOrder]));
+  } else {
+    console.log('      (same-order PUT skipped: current sortOrder values are not contiguous)');
+  }
+});
+
+await check('package writes: ADMIN only, no DELETE; fixtures inactive; seeded packages and services unchanged', async () => {
+  assert.equal((await call('POST', '/packages', { body: { ...PKG_BASELINE, slug: 'zz-anon', serviceIds: ['srv-1', 'srv-2'] } })).status, 401);
+  const staff = signTestJwt({ sub: 'smoke-staff', role: 'STAFF' });
+  assert.equal((await call('PATCH', `/packages/${smokePkgId}`, { token: staff, body: { nameAr: 'اسم' } })).status, 403);
+  assert.equal((await call('PUT', '/packages/order', { token: staff, body: { ids: [] } })).status, 403);
+  assert.equal((await call('DELETE', `/packages/${smokePkgId}`, { token })).status, 404);
+  assert.equal((await call('GET', `/packages/${smokePkgId}`, { token })).json.active, false, 'zz-smoke-package inactive');
+  assert.equal((await call('GET', `/services/${smokeServiceId}`, { token })).json.active, smokeSvcOriginalActive, 'zz-smoke-service restored');
+  const pkgs = (await call('GET', '/packages', { token })).json;
+  assert.equal(pkgs.filter((p) => p.slug.startsWith('zz-smoke-never')).length, 0, 'no stray packages');
+  assert.equal(JSON.stringify(pkgs.filter((p) => p.id.startsWith('pkg-'))), seededPkgSnapshot, 'pkg-1..3 identical');
+  const svcs = (await call('GET', '/services', { token })).json.filter((s) => s.id.startsWith('srv-'));
+  assert.equal(JSON.stringify(svcs), seededSvcSnapshot, 'seeded services identical');
 });
 
 /** HS256 JWT signed with the API secret, to exercise role checks without a STAFF account. */

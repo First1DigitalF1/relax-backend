@@ -47,6 +47,11 @@ npm run db:stop             # stop PostgreSQL from another terminal
 - **Catalog lifecycle:** services, add-ons, highlights, categories and packages are archived by setting `active = false`. They are **never hard-deleted through the API**, and deletion is forbidden once orders reference them. Anonymous callers see active rows only; admins see all.
 - **Category rule:** an active service must belong to an active category. A category with active services cannot be deactivated (409 `CATEGORY_HAS_ACTIVE_SERVICES`), an active service cannot be placed in an inactive category (400 `CATEGORY_INACTIVE`), and public service reads also hide services whose category is inactive. Services are never reassigned implicitly.
 - **Package visibility:** visitors only see active packages whose services are all available (service active AND its category active). Package service names are always read from the current services, never stored. `savings` is derived, never stored.
+- **Package writes:**
+  - At least 2 unique, existing services. `originalPrice` is null or greater than `price`; there is no rule tying `price` to the services' total.
+  - Activating, or changing services on a package that ends up active, requires every service to be available. Inactive drafts may contain unavailable services.
+  - A package whose service becomes unavailable later stays active but hidden, and remains editable.
+  - Replacing services happens in one transaction (link rows only). No DELETE route.
 - **Rating cache:** `rating` and `reviewsCount` on services stay a seeded, non-writable cache until the reviews module recomputes them.
 - **Seeds:** idempotent (upserts). Reuse frontend mock ids (e.g. `city-riyadh`) while the frontend is migrating.
 
