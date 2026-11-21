@@ -4,6 +4,7 @@ import { AppException } from '../common/app.exception.js';
 import { ErrorCode } from '../common/error-codes.js';
 import { moneyFromApi, moneyToApi } from '../common/money.js';
 import { optionalText, rejectNullFields } from '../common/validation.js';
+import { isOriginalPriceValid } from '../packages/package-rules.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { CreateServiceDto, ServiceDto, UpdateServiceDto } from './dto/service.dto.js';
@@ -44,6 +45,7 @@ export class ServicesService {
   }
 
   async create(dto: CreateServiceDto): Promise<ServiceDto> {
+    this.assertOriginalPrice(dto.price, dto.originalPrice ?? null);
     await this.assertCategory(dto.categoryId, dto.active ?? true);
     await this.assertSlugFree(dto.slug);
     const service = await this.prisma.service.create({
@@ -76,6 +78,13 @@ export class ServicesService {
     ]);
     const existing = await this.prisma.service.findUnique({ where: { id } });
     if (!existing) throw new AppException(ErrorCode.SERVICE_NOT_FOUND, HttpStatus.NOT_FOUND);
+    // Same rule as packages (D2), checked on the resulting values (undefined = keep, null = remove originalPrice).
+    if (dto.price !== undefined || dto.originalPrice !== undefined) {
+      const price = dto.price ?? existing.price.toNumber();
+      const originalPrice =
+        dto.originalPrice === undefined ? (existing.originalPrice?.toNumber() ?? null) : dto.originalPrice;
+      this.assertOriginalPrice(price, originalPrice);
+    }
     if (dto.categoryId !== undefined || dto.active !== undefined) {
       // Check the resulting state: an active service must end up in an active category.
       await this.assertCategory(dto.categoryId ?? existing.categoryId, dto.active ?? existing.active);
@@ -106,6 +115,13 @@ export class ServicesService {
       include: serviceInclude,
     });
     return toServiceDto(service, true);
+  }
+
+  /** S6: when set, originalPrice must be strictly greater than price (shared rule with packages, D2). */
+  private assertOriginalPrice(price: number, originalPrice: number | null): void {
+    if (!isOriginalPriceValid(price, originalPrice)) {
+      throw new AppException(ErrorCode.SERVICE_ORIGINAL_PRICE_INVALID, HttpStatus.BAD_REQUEST);
+    }
   }
 
   /** Category must exist; an active service additionally needs an active category (400 CATEGORY_INACTIVE). */

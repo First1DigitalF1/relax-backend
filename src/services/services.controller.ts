@@ -26,7 +26,7 @@ export class ServicesController {
     return this.services.get(id, user);
   }
 
-  /** Errors: CATEGORY_NOT_FOUND (400), SERVICE_SLUG_TAKEN (409). */
+  /** Errors: SERVICE_ORIGINAL_PRICE_INVALID (400, originalPrice <= price), CATEGORY_NOT_FOUND (400), SERVICE_SLUG_TAKEN (409). */
   @Roles('ADMIN')
   @Post()
   @ApiCreatedResponse({ type: ServiceDto })
@@ -37,7 +37,10 @@ export class ServicesController {
     return this.services.create(dto);
   }
 
-  /** Partial update of service scalars + categoryId. Add-ons and highlights are read-only for now. */
+  /**
+   * Partial update of service scalars + categoryId. Add-ons and highlights are read-only for now.
+   * SERVICE_ORIGINAL_PRICE_INVALID (400) when the resulting originalPrice is set and not greater than the price.
+   */
   @Roles('ADMIN')
   @Patch(':id')
   @ApiOkResponse({ type: ServiceDto })
