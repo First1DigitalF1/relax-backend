@@ -3,11 +3,14 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import argon2 from 'argon2';
 import { randomBytes } from 'node:crypto';
+import { AuditService } from '../audit/audit.service.js';
 import { AppException } from '../common/app.exception.js';
 import { ErrorCode } from '../common/error-codes.js';
 import type { User } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { AuthUserDto, LoginResponseDto } from './dto/auth-user.dto.js';
+import { hashPassword, isAcceptablePassword } from './password-policy.js';
+import type { JwtPayload } from './token-claims.js';
 
 @Injectable()
 export class AuthService {
@@ -18,6 +21,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
+    private readonly audit: AuditService,
   ) {}
 
   async login(email: string, password: string): Promise<LoginResponseDto> {
@@ -30,10 +34,19 @@ export class AuthService {
     if (!user.active) {
       throw new AppException(ErrorCode.AUTH_ACCOUNT_DISABLED, HttpStatus.FORBIDDEN);
     }
+    // P2: a customer must verify their email before getting a session (checked only after the password matched).
+    if (user.role === 'CLIENT' && !user.emailVerifiedAt) {
+      throw new AppException(ErrorCode.AUTH_EMAIL_NOT_VERIFIED, HttpStatus.FORBIDDEN);
+    }
     await this.prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
-    const accessToken = await this.jwt.signAsync({ sub: user.id, role: user.role });
+    return this.issueSession(user);
+  }
+
+  /** Signs a token carrying the account's current session version (`tv`); every token-issuing path uses this. */
+  private async issueSession(user: User): Promise<LoginResponseDto> {
+    const claims: JwtPayload = { sub: user.id, role: user.role, tv: user.tokenVersion };
     return {
-      accessToken,
+      accessToken: await this.jwt.signAsync(claims),
       expiresIn: this.config.get<string>('JWT_EXPIRES_IN') ?? '12h',
       user: toAuthUser(user),
     };
@@ -44,8 +57,49 @@ export class AuthService {
     if (!user || !user.active) throw new AppException(ErrorCode.UNAUTHENTICATED, HttpStatus.UNAUTHORIZED);
     return toAuthUser(user);
   }
+
+  /**
+   * W2: change the caller's own password (required after an admin-issued temporary password). Verifies the current
+   * password, refuses reusing it, stores only the argon2 hash and clears mustChangePassword. Audited without secrets.
+   * The same update increments tokenVersion, so every token issued before (including the caller's) stops working;
+   * the caller gets a fresh token for the new version in the response.
+   */
+  async changePassword(userId: string, currentPassword: string, newPassword: string): Promise<LoginResponseDto> {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user || !user.active || !user.passwordHash) {
+      throw new AppException(ErrorCode.UNAUTHENTICATED, HttpStatus.UNAUTHORIZED);
+    }
+    const valid = await argon2.verify(user.passwordHash, currentPassword).catch(() => false);
+    if (!valid) throw new AppException(ErrorCode.AUTH_CURRENT_PASSWORD_INVALID, HttpStatus.BAD_REQUEST);
+    if (newPassword === currentPassword) throw new AppException(ErrorCode.AUTH_PASSWORD_REUSED, HttpStatus.BAD_REQUEST);
+    if (!isAcceptablePassword(newPassword)) throw new AppException(ErrorCode.VALIDATION_FAILED, HttpStatus.BAD_REQUEST);
+    const passwordHash = await hashPassword(newPassword);
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const u = await tx.user.update({
+        where: { id: userId },
+        data: { passwordHash, mustChangePassword: false, tokenVersion: { increment: 1 } },
+      });
+      await this.audit.record(tx, {
+        actorUserId: userId,
+        action: 'AUTH_PASSWORD_CHANGED',
+        entityType: 'USER',
+        entityId: userId,
+        after: { mustChangePassword: false },
+      });
+      return u;
+    });
+    return this.issueSession(updated);
+  }
 }
 
 function toAuthUser(user: User): AuthUserDto {
-  return { id: user.id, name: user.name, email: user.email, phone: user.phone, role: user.role };
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    phone: user.phone,
+    role: user.role,
+    mustChangePassword: user.mustChangePassword,
+    emailVerified: Boolean(user.emailVerifiedAt),
+  };
 }

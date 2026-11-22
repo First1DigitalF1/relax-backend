@@ -9,6 +9,13 @@ export const ROLES_KEY = 'roles';
 /** Restrict a route to the given roles (checked after authentication). */
 export const Roles = (...roles: UserRole[]) => SetMetadata(ROLES_KEY, roles);
 
+export const ALLOW_PENDING_PASSWORD_KEY = 'allowPendingPassword';
+/**
+ * W2: routes a user may call while their account still has a temporary password (mustChangePassword).
+ * Every other protected route answers 403 PASSWORD_CHANGE_REQUIRED until the password is changed.
+ */
+export const AllowPendingPasswordChange = () => SetMetadata(ALLOW_PENDING_PASSWORD_KEY, true);
+
 export interface AuthUser {
   id: string;
   role: UserRole;

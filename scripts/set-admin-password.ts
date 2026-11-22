@@ -75,8 +75,12 @@ async function main(): Promise<void> {
   try {
     const user = await prisma.user.findUnique({ where: { email } });
     if (!user || user.role !== 'ADMIN') throw new Error(`No ADMIN user with email ${email}.`);
-    await prisma.user.update({ where: { id: user.id }, data: { passwordHash: await argon2.hash(password) } });
-    console.log(`Password updated for ${email}. Existing tokens stay valid until they expire.`);
+    // Same update revokes every existing session of the account (tokenVersion + 1).
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { passwordHash: await argon2.hash(password), tokenVersion: { increment: 1 } },
+    });
+    console.log(`Password updated for ${email}. Existing tokens of this account are revoked.`);
   } finally {
     await prisma.$disconnect();
   }

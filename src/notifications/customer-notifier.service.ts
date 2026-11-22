@@ -1,0 +1,97 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import type { Db } from '../audit/audit.service.js';
+import { MAIL_PROVIDER, type MailProvider } from '../mail/mail.provider.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { NotificationsService } from './notifications.service.js';
+
+/** Customer-facing lifecycle events (P7). Staff notifications (W2) are separate and unchanged. */
+export type CustomerEventKind =
+  | 'BOOKING_CREATED'
+  | 'BOOKING_CONFIRMED'
+  | 'BOOKING_CANCELLED'
+  | 'BOOKING_COMPLETED'
+  | 'PAYMENT_CONFIRMED'
+  | 'PAYMENT_REJECTED';
+
+export interface CustomerEvent {
+  kind: CustomerEventKind;
+  customerId: string;
+  bookingId: string;
+  serviceNameAr: string;
+  date: string;
+  startTime: string;
+  paymentId?: string;
+  /** SAR amount for payment events. */
+  amount?: number;
+  /** Cancellation fee percent (cancellation by the customer) or rejection reason. */
+  feePercent?: number | null;
+  reason?: string | null;
+}
+
+const fmtAmount = (n: number) => `${Number.isInteger(n) ? n : n.toFixed(2)} ر.س`;
+
+/** Arabic title/body (in-app) and subject/lines (email) for each event. */
+export function customerMessage(e: CustomerEvent): { titleAr: string; bodyAr: string } {
+  const when = `${e.serviceNameAr} يوم ${e.date} الساعة ${e.startTime}`;
+  switch (e.kind) {
+    case 'BOOKING_CREATED':
+      return { titleAr: 'تم استلام حجزك', bodyAr: `استلمنا حجزك: ${when}. سنؤكده بعد مراجعة الدفع.` };
+    case 'BOOKING_CONFIRMED':
+      return { titleAr: 'تم تأكيد حجزك', bodyAr: `تم تأكيد حجزك: ${when}.` };
+    case 'BOOKING_CANCELLED':
+      return {
+        titleAr: 'تم إلغاء الحجز',
+        bodyAr: `تم إلغاء حجزك: ${when}.${e.feePercent ? ` رسوم الإلغاء ${e.feePercent}% حسب السياسة.` : ''}`,
+      };
+    case 'BOOKING_COMPLETED':
+      return { titleAr: 'شكراً لزيارتك', bodyAr: `اكتملت جلستك: ${when}. نتمنى أن تكون تجربة مريحة.` };
+    case 'PAYMENT_CONFIRMED':
+      return { titleAr: 'تم تأكيد الدفعة', bodyAr: `تم تأكيد استلام ${fmtAmount(e.amount ?? 0)} لحجز ${when}.` };
+    case 'PAYMENT_REJECTED':
+      return {
+        titleAr: 'تعذر تأكيد الدفعة',
+        bodyAr: `لم نتمكن من تأكيد دفعة ${fmtAmount(e.amount ?? 0)} لحجز ${when}.${e.reason ? ` السبب: ${e.reason}` : ''}`,
+      };
+  }
+}
+
+/**
+ * P7: customer notifications for booking and payment events.
+ * - `record(tx, event)`: in-app notification written in the SAME transaction as the state change, so it exists exactly
+ *   when the change commits (the callers' conditional updates make each transition happen once -> no duplicates).
+ * - `email(event)`: call only AFTER the transaction committed. Goes through the existing mail abstraction to active,
+ *   email-verified customers; never throws (a delivery failure never affects the booking/payment) and logs only the
+ *   event kind (no address, name or content).
+ */
+@Injectable()
+export class CustomerNotifier {
+  private readonly logger = new Logger(CustomerNotifier.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notifications: NotificationsService,
+    @Inject(MAIL_PROVIDER) private readonly mail: MailProvider,
+  ) {}
+
+  async record(tx: Db, event: CustomerEvent): Promise<void> {
+    const { titleAr, bodyAr } = customerMessage(event);
+    await this.notifications.notify(tx, event.customerId, {
+      type: `CUSTOMER_${event.kind}`,
+      titleAr,
+      bodyAr,
+      data: { bookingId: event.bookingId, ...(event.paymentId ? { paymentId: event.paymentId } : {}) },
+    });
+  }
+
+  async email(event: CustomerEvent): Promise<void> {
+    try {
+      if (!this.mail.sendNotification) return;
+      const user = await this.prisma.user.findUnique({ where: { id: event.customerId } });
+      if (!user || !user.active || user.role !== 'CLIENT' || !user.email || !user.emailVerifiedAt) return;
+      const { titleAr, bodyAr } = customerMessage(event);
+      await this.mail.sendNotification({ kind: event.kind, to: user.email, recipientName: user.name, subject: `${titleAr} - ليتس ريلاكس`, lines: [bodyAr] });
+    } catch {
+      this.logger.error(`Customer ${event.kind} email could not be sent.`);
+    }
+  }
+}

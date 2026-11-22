@@ -1,5 +1,33 @@
 # PROGRESS
 
+## Current state
+_Updated 2026-11-22. Read this first; the history below is unchanged._
+
+**Repositories**
+- Backend: `main` @ `8ae825f` (fix(S6): validate service original pricing). Uncommitted Staff Batch 1 work: 13 modified, 24 untracked files (staff, holidays, notifications, audit, auth token versioning and password change, W2 migration, staff tests). Not committed yet; preserve it.
+- Frontend: `main` @ `8b583c7` (feat(S7): make homepage catalog-driven). Working tree clean. Catalog stabilization slices S1–S7 are committed.
+- Neither repo has a remote.
+
+**Implementation status**
+- W1 Slice 3A (benefits & includes): manually tested and accepted (reported by the user).
+- W1 Slice 3B (add-ons): implemented and committed (backend `5c975e8`, frontend `fdb998a`); no rebuild needed.
+- Staff Batch 1 backend (W2): implemented, including session revocation (`tokenVersion`) and exact-key audit redaction. Migration `20261121160000_w2_staff` applied to the local dev database; backend verified running with the new routes.
+- Staff frontend: still mock; not connected to the real staff, schedule or holiday APIs.
+- Customer bookings and orders: no real end-to-end booking flow yet. Real API mode blocks booking creation (`ORDER_CREATION_AVAILABLE`).
+- Real API mode connects only cities/branches, services (categories, highlights, add-ons) and packages, plus admin login. Most other admin modules still use mock data.
+- Pricing/discount audit: pending (no report yet).
+- Decision D29 (W2 notifications): admin audit log only; staff in-app only; no SMS/WhatsApp/email notifications.
+
+**Database and runtime (local development only; no production database exists)**
+- `prisma migrate status`: 4 migrations, schema up to date (checked 2026-11-22).
+- Local ports: API 4000, frontend 3000, embedded PostgreSQL 5433.
+
+**Approved beta decisions**
+- Users: internal team and invited real customers. Payment: manual only. Customer verification: email.
+- Discounts: percentage or fixed amount; one discount per order; no stacking (automatic discounts never combine with coupons).
+
+**Next step:** Complete pricing/discount audit and define the first implementation slice for end-to-end beta.
+
 ## Done
 ### W0: scaffold + admin auth + cities/branches (2026-11-18)
 - **Backend:** NestJS 12, Prisma 7, embedded PostgreSQL 17 (`db:start`/`db:stop`), global JWT guard, `@Roles`, error-code filter, Swagger.

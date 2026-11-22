@@ -1,0 +1,72 @@
+import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { ApiConflictResponse, ApiCreatedResponse, ApiOkResponse, ApiTags } from '@nestjs/swagger';
+import { CurrentUser, Roles, type AuthUser } from '../auth/auth.decorators.js';
+import { ApiAuthErrors, ApiNotFoundError, ApiValidationError, ErrorResponseDto } from '../common/swagger.js';
+import { AdminPaymentDto, AdminPaymentQueryDto, PaymentDto, RejectPaymentDto, SubmitPaymentDto } from './dto/payment.dto.js';
+import { PaymentsService } from './payments.service.js';
+
+/** P5: the caller's own booking payments (CLIENT). */
+@ApiTags('payments')
+@Roles('CLIENT')
+@ApiAuthErrors()
+@Controller('me/bookings/:bookingId/payments')
+export class MyPaymentsController {
+  constructor(private readonly payments: PaymentsService) {}
+
+  @Post()
+  @ApiCreatedResponse({ type: PaymentDto })
+  @ApiValidationError()
+  @ApiNotFoundError('BOOKING_NOT_FOUND (also for another customer\'s booking)')
+  @ApiConflictResponse({ type: ErrorResponseDto, description: 'BOOKING_NOT_PAYABLE, PAYMENT_PENDING_EXISTS' })
+  submit(@CurrentUser() user: AuthUser, @Param('bookingId') bookingId: string, @Body() dto: SubmitPaymentDto): Promise<PaymentDto> {
+    return this.payments.submit(user, bookingId, dto);
+  }
+
+  @Get()
+  @ApiOkResponse({ type: [PaymentDto] })
+  @ApiNotFoundError('BOOKING_NOT_FOUND')
+  list(@CurrentUser() user: AuthUser, @Param('bookingId') bookingId: string): Promise<PaymentDto[]> {
+    return this.payments.listForBooking(user, bookingId);
+  }
+}
+
+/** P5: admin review of manual payments. */
+@ApiTags('payments')
+@Roles('ADMIN')
+@ApiAuthErrors()
+@Controller('payments')
+export class PaymentsController {
+  constructor(private readonly payments: PaymentsService) {}
+
+  @Get()
+  @ApiOkResponse({ type: [AdminPaymentDto] })
+  list(@Query() query: AdminPaymentQueryDto): Promise<AdminPaymentDto[]> {
+    return this.payments.list(query);
+  }
+
+  @Get(':id')
+  @ApiOkResponse({ type: AdminPaymentDto })
+  @ApiNotFoundError('PAYMENT_NOT_FOUND')
+  get(@Param('id') id: string): Promise<AdminPaymentDto> {
+    return this.payments.get(id);
+  }
+
+  @Post(':id/confirm')
+  @HttpCode(200)
+  @ApiOkResponse({ type: AdminPaymentDto })
+  @ApiNotFoundError('PAYMENT_NOT_FOUND')
+  @ApiConflictResponse({ type: ErrorResponseDto, description: 'PAYMENT_INVALID_TRANSITION (not PENDING, e.g. already confirmed)' })
+  confirm(@CurrentUser() user: AuthUser, @Param('id') id: string): Promise<AdminPaymentDto> {
+    return this.payments.confirm(user, id);
+  }
+
+  @Post(':id/reject')
+  @HttpCode(200)
+  @ApiOkResponse({ type: AdminPaymentDto })
+  @ApiValidationError()
+  @ApiNotFoundError('PAYMENT_NOT_FOUND')
+  @ApiConflictResponse({ type: ErrorResponseDto, description: 'PAYMENT_INVALID_TRANSITION' })
+  reject(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: RejectPaymentDto): Promise<AdminPaymentDto> {
+    return this.payments.reject(user, id, dto.reason);
+  }
+}

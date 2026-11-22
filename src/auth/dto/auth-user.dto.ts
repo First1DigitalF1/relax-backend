@@ -8,6 +8,10 @@ export class AuthUserDto {
   @ApiPropertyOptional({ type: String, nullable: true }) email!: string | null;
   @ApiPropertyOptional({ type: String, nullable: true }) phone!: string | null;
   @ApiProperty({ enum: UserRole }) role!: UserRole;
+  @ApiProperty({ description: 'W2: true until a temporary password has been changed (POST /auth/change-password)' })
+  mustChangePassword!: boolean;
+  @ApiProperty({ description: 'P2: true once the email address was verified (required for CLIENT accounts)' })
+  emailVerified!: boolean;
 }
 
 export class LoginResponseDto {

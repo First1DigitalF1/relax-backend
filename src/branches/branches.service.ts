@@ -7,7 +7,11 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { BranchDto, CreateBranchDto, UpdateBranchDto } from './dto/branch.dto.js';
 
-const branchInclude = { city: true } satisfies Prisma.BranchInclude;
+// W2: staffCount = active staff assigned to the branch (a count only; no staff data is exposed).
+const branchInclude = {
+  city: true,
+  _count: { select: { staff: { where: { active: true } } } },
+} satisfies Prisma.BranchInclude;
 type BranchWithCity = Prisma.BranchGetPayload<{ include: typeof branchInclude }>;
 
 /** What visitors may see: an active branch in an active city. */
@@ -106,6 +110,6 @@ function toBranchDto(b: BranchWithCity): BranchDto {
     active: b.active,
     workingHoursSummary: b.workingHoursSummaryAr ?? '',
     workingHoursSummaryEn: b.workingHoursSummaryEn,
-    staffCount: 0,
+    staffCount: b._count.staff,
   };
 }

@@ -11,17 +11,34 @@ import { throttlerOptions } from './common/rate-limit.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { ServicesModule } from './services/services.module.js';
 import { PackagesModule } from './packages/packages.module.js';
+import { AuditModule } from './audit/audit.module.js';
+import { HolidaysModule } from './holidays/holidays.module.js';
+import { NotificationsModule } from './notifications/notifications.module.js';
+import { StaffModule } from './staff/staff.module.js';
+import { AvailabilityModule } from './availability/availability.module.js';
+import { BookingsModule } from './bookings/bookings.module.js';
+import { PaymentsModule } from './payments/payments.module.js';
+import { CustomerNotificationsModule } from './notifications/customer-notifications.module.js';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true, validate: validateEnv }),
     ThrottlerModule.forRoot(throttlerOptions),
     PrismaModule,
+    // W2: global services used by auth and the staff modules
+    AuditModule,
+    NotificationsModule,
     AuthModule,
     CitiesModule,
     BranchesModule,
     ServicesModule,
     PackagesModule,
+    StaffModule,
+    HolidaysModule,
+    AvailabilityModule,
+    BookingsModule,
+    PaymentsModule,
+    CustomerNotificationsModule,
   ],
   providers: [
     { provide: APP_FILTER, useClass: AllExceptionsFilter },

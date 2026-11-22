@@ -78,5 +78,5 @@ export class BranchDto {
   @ApiProperty() active!: boolean;
   @ApiProperty() workingHoursSummary!: string;
   @ApiProperty({ type: String, nullable: true }) workingHoursSummaryEn!: string | null;
-  @ApiProperty({ description: 'Always 0 until the staff module exists (wave W2)' }) staffCount!: number;
+  @ApiProperty({ description: 'Number of active staff assigned to the branch' }) staffCount!: number;
 }

@@ -1,0 +1,83 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ArrayMaxSize, ArrayUnique, IsArray, IsEnum, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import { Trim } from '../../common/validation.js';
+import { BookingPaymentStatus, BookingStatus } from '../../generated/prisma/enums.js';
+
+export class CreateBookingDto {
+  @ApiProperty() @IsString() @MinLength(1) @MaxLength(100) serviceId!: string;
+  @ApiProperty() @IsString() @MinLength(1) @MaxLength(100) branchId!: string;
+  @ApiProperty({ example: '2026-12-01', description: 'Local date (Asia/Riyadh)' }) @Matches(/^\d{4}-\d{2}-\d{2}$/) date!: string;
+  @ApiProperty({ example: '10:00', description: 'A start time offered by GET /availability/slots' })
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/)
+  startTime!: string;
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional() @IsArray() @ArrayMaxSize(10) @ArrayUnique() @IsString({ each: true }) @MaxLength(100, { each: true })
+  addonIds?: string[];
+  @ApiPropertyOptional({ maxLength: 500 }) @IsOptional() @Trim() @IsString() @MaxLength(500) notes?: string;
+}
+
+export class CancelBookingDto {
+  @ApiPropertyOptional({ maxLength: 500 }) @IsOptional() @Trim() @IsString() @MaxLength(500) reason?: string;
+}
+
+export class UpdateBookingStatusDto {
+  @ApiProperty({ enum: ['CONFIRMED', 'COMPLETED', 'NO_SHOW', 'CANCELLED'] })
+  @IsEnum(BookingStatus)
+  status!: BookingStatus;
+  @ApiPropertyOptional({ maxLength: 500 }) @IsOptional() @Trim() @IsString() @MaxLength(500) reason?: string;
+}
+
+export class AdminBookingQueryDto {
+  @ApiPropertyOptional({ enum: BookingStatus }) @IsOptional() @IsEnum(BookingStatus) status?: BookingStatus;
+  @ApiPropertyOptional({ example: '2026-12-01' }) @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) date?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(100) branchId?: string;
+}
+
+export class BookingAddonDto {
+  @ApiProperty() id!: string;
+  @ApiProperty() nameAr!: string;
+  @ApiProperty({ description: 'SAR, VAT-inclusive' }) price!: number;
+  @ApiProperty() durationMinutes!: number;
+}
+
+export class BookingPricingDto {
+  @ApiProperty() discountableAmount!: number;
+  @ApiProperty() discountAmount!: number;
+  @ApiProperty({ type: String, nullable: true }) discountSource!: string | null;
+  @ApiProperty() deliveryFee!: number;
+  @ApiProperty({ example: 0.15 }) vatRate!: number;
+  @ApiProperty({ description: 'VAT included in the total' }) vatAmount!: number;
+  @ApiProperty() totalPayable!: number;
+}
+
+/** Customer view: no staff identity, no internal pricing breakdown. */
+export class CustomerBookingDto {
+  @ApiProperty() id!: string;
+  @ApiProperty({ enum: BookingStatus }) status!: BookingStatus;
+  @ApiProperty() date!: string;
+  @ApiProperty() startTime!: string;
+  @ApiProperty() endTime!: string;
+  @ApiProperty() startsAt!: string;
+  @ApiProperty() endsAt!: string;
+  @ApiProperty() durationMinutes!: number;
+  @ApiProperty() serviceId!: string;
+  @ApiProperty() serviceNameAr!: string;
+  @ApiProperty() branchId!: string;
+  @ApiProperty({ type: [BookingAddonDto] }) addons!: BookingAddonDto[];
+  @ApiProperty({ type: BookingPricingDto }) pricing!: BookingPricingDto;
+  @ApiProperty({ type: String, nullable: true }) customerNotes!: string | null;
+  @ApiProperty({ type: String, nullable: true }) cancelledAt!: string | null;
+  @ApiProperty({ type: Number, nullable: true }) cancellationFeePercent!: number | null;
+  @ApiProperty({ enum: BookingPaymentStatus, description: 'P5: from CONFIRMED manual payments; separate from status' })
+  paymentStatus!: BookingPaymentStatus;
+  @ApiProperty({ description: 'P5: sum of CONFIRMED payments (SAR)' }) paidAmount!: number;
+  @ApiProperty() createdAt!: string;
+}
+
+export class AdminBookingDto extends CustomerBookingDto {
+  @ApiProperty() customerId!: string;
+  @ApiProperty() staffId!: string;
+  @ApiProperty({ type: String, nullable: true }) cancelledByUserId!: string | null;
+  @ApiProperty({ type: String, nullable: true }) cancellationReason!: string | null;
+  @ApiProperty({ description: 'P1 engine breakdown' }) pricingBreakdown!: unknown;
+}

@@ -226,6 +226,51 @@ async function seedPackages(): Promise<void> {
   console.log(
     `[seed] service_packages=${await prisma.servicePackage.count()} package_items=${await prisma.servicePackageItem.count()}`,
   );
+
+  await seedStaff();
+}
+
+// ───────────── W2: staff profiles ─────────────
+// Same ids as the frontend mock (`src/data/users.ts` SEED_STAFF) so mock bookings referencing `staff-*` stay valid.
+// Profiles only: no login accounts (an admin creates them with a temporary password) and no schedules.
+const SEED_STAFF = [
+  { id: 'staff-mariam', nameAr: 'مريم صالح', phone: '+966551112233', email: 'mariam.saleh@relax.sa', branchId: 'branch-riyadh',
+    specialtyAr: 'الحمام المغربي الملكي والفيشل', bioAr: 'خبرة 8 سنوات في طقوس الحمام المغربي الملكي وعلاجات البشرة الطبيعية.',
+    commissionRate: 30, active: true, serviceIds: ['srv-1', 'srv-5', 'srv-8'] },
+  { id: 'staff-fatima', nameAr: 'فاطمة بناني', phone: '+966552223344', email: 'fatima.bannani@relax.sa', branchId: 'branch-riyadh',
+    specialtyAr: 'المساج السويدي والأنسجة العميقة', bioAr: 'أخصائية علاج طبيعي واسترخاء عضلي معتمدة بتقنيات أوروبية وشرقية.',
+    commissionRate: 30, active: true, serviceIds: ['srv-2', 'srv-3', 'srv-6', 'srv-8'] },
+  { id: 'staff-noura', nameAr: 'نورة العتيبي', phone: '+966553334455', email: 'noura.otaibi@relax.sa', branchId: 'branch-dammam',
+    specialtyAr: 'مساج الحوامل والأحجار البركانية', bioAr: 'متخصصة في رعاية الحوامل وما بعد الولادة وجلسات التوازن الحراري.',
+    commissionRate: 28, active: true, serviceIds: ['srv-4', 'srv-6', 'srv-7'] },
+  { id: 'staff-amal', nameAr: 'أمل الشهري', phone: '+966554445566', email: 'amal.shahri@relax.sa', branchId: 'branch-jeddah',
+    specialtyAr: 'فيشل الكولاجين والمساج الاسترخائي', bioAr: 'خبيرة عناية بالبشرة وتقنيات تجديد الكولاجين والزيوت العطرية.',
+    commissionRate: 28, active: true, serviceIds: ['srv-2', 'srv-5', 'srv-8'] },
+  { id: 'staff-reem', nameAr: 'ريم الزهراني', phone: '+966555556677', email: 'reem.zahrani@relax.sa', branchId: 'branch-makkah',
+    specialtyAr: 'الحمام المغربي والأنسجة العميقة', bioAr: 'ممارسة متمرسة في جلسات الاستشفاء العضلي بعد اليوم الطويل.',
+    commissionRate: 26, active: true, serviceIds: ['srv-1', 'srv-3', 'srv-6'] },
+  { id: 'staff-haifa', nameAr: 'هيفاء الشمري', phone: '+966557788991', email: 'haifa.shammari@relax.sa', branchId: null,
+    specialtyAr: 'المساج الاسترخائي والعناية بالبشرة', bioAr: 'أخصائية منضمة حديثاً بانتظار إكمال إعداد التطبيق وإسناد الفرع والخدمات.',
+    commissionRate: 25, active: false, serviceIds: [] as string[] },
+];
+
+/** Create-only (existing rows are never changed), like the rest of the seed. */
+async function seedStaff(): Promise<void> {
+  for (const { serviceIds, ...s } of SEED_STAFF) {
+    await prisma.staff.upsert({
+      where: { id: s.id },
+      update: {},
+      create: { ...s, deactivatedAt: s.active ? null : new Date('2026-11-01T00:00:00Z') },
+    });
+    for (const serviceId of serviceIds) {
+      await prisma.staffService.upsert({
+        where: { staffId_serviceId: { staffId: s.id, serviceId } },
+        update: {},
+        create: { staffId: s.id, serviceId },
+      });
+    }
+  }
+  console.log(`[seed] staff=${await prisma.staff.count()} staff_services=${await prisma.staffService.count()}`);
 }
 
 main()

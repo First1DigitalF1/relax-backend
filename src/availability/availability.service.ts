@@ -1,0 +1,178 @@
+import { HttpStatus, Inject, Injectable } from '@nestjs/common';
+import { AppException } from '../common/app.exception.js';
+import { ErrorCode } from '../common/error-codes.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { BUSINESS_TIMEZONE, findShiftOverlap, fromDbDate, isLocalDate, isValidShift, toDbDate, weekdayOf } from '../staff/staff-rules.js';
+import {
+  BUSINESS_UTC_OFFSET,
+  computeDayAvailability,
+  staffForSlot,
+  type DayAvailabilityInput,
+  type Interval,
+  type TimeRange,
+} from './availability-engine.js';
+import type { AvailabilityResponseDto, BranchHoursRangeDto } from './dto/availability.dto.js';
+
+/** Defaults for the beta (not business decisions stored in settings yet). */
+export const SLOT_INTERVAL_MINUTES = 30;
+export const MIN_LEAD_MINUTES = 60;
+export const MAX_DAYS_AHEAD = 60;
+
+/**
+ * Busy time of staff members on a local date (existing bookings). There is no bookings table before P4, so the bound
+ * implementation returns nothing; P4 replaces it with real bookings (and re-checks inside the booking transaction).
+ */
+export interface StaffBusySource {
+  busyIntervals(staffIds: string[], date: string): Promise<Map<string, Interval[]>>;
+}
+export const STAFF_BUSY_SOURCE = Symbol('STAFF_BUSY_SOURCE');
+export class NoBookingsBusySource implements StaffBusySource {
+  async busyIntervals(): Promise<Map<string, Interval[]>> {
+    return new Map();
+  }
+}
+
+export interface AvailabilityQuery {
+  serviceId: string;
+  branchId: string;
+  date: string;
+  addonIds?: string[];
+}
+
+/** P3: customer availability from staff schedules, time off, holidays, branch hours and (later) bookings. */
+@Injectable()
+export class AvailabilityService {
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(STAFF_BUSY_SOURCE) private readonly busy: StaffBusySource,
+  ) {}
+
+  /** Public slots for one service at one branch on one local date. Never reveals staff identities. */
+  async getSlots(query: AvailabilityQuery, now: Date = new Date()): Promise<AvailabilityResponseDto> {
+    const { input } = await this.buildDayInput(query, now);
+    const day = computeDayAvailability(input);
+    if (day.status === 'PAST_DATE' || day.status === 'BEYOND_HORIZON') {
+      throw new AppException(ErrorCode.INVALID_DATE_RANGE, HttpStatus.BAD_REQUEST, { reason: day.status, maxDaysAhead: MAX_DAYS_AHEAD });
+    }
+    return {
+      date: query.date,
+      timezone: BUSINESS_TIMEZONE,
+      utcOffset: BUSINESS_UTC_OFFSET,
+      serviceId: query.serviceId,
+      branchId: query.branchId,
+      durationMinutes: input.durationMinutes,
+      slotIntervalMinutes: SLOT_INTERVAL_MINUTES,
+      status: day.status,
+      slots: day.slots.map((s) => ({
+        startTime: s.startTime,
+        endTime: s.endTime,
+        startsAt: s.startsAt,
+        endsAt: s.endsAt,
+        availableStaffCount: s.staffIds.length,
+      })),
+    };
+  }
+
+  /**
+   * For the booking flow (P4): staff ids that can take exactly this start time, after re-validating service, add-ons,
+   * branch and date. Must be re-run inside the booking transaction once bookings exist.
+   */
+  async staffAvailableAt(query: AvailabilityQuery & { startTime: string }, now: Date = new Date()): Promise<string[]> {
+    const { input } = await this.buildDayInput(query, now);
+    const status = computeDayAvailability(input).status;
+    if (status === 'PAST_DATE' || status === 'BEYOND_HORIZON') {
+      throw new AppException(ErrorCode.INVALID_DATE_RANGE, HttpStatus.BAD_REQUEST, { reason: status, maxDaysAhead: MAX_DAYS_AHEAD });
+    }
+    return staffForSlot(input, query.startTime);
+  }
+
+  // ───────────── Admin: branch hours ─────────────
+
+  async getBranchHours(branchId: string): Promise<BranchHoursRangeDto[]> {
+    await this.assertBranchExists(branchId);
+    const rows = await this.prisma.branchHours.findMany({ where: { branchId }, orderBy: [{ weekday: 'asc' }, { startTime: 'asc' }] });
+    return rows.map((r) => ({ weekday: r.weekday, startTime: r.startTime, endTime: r.endTime }));
+  }
+
+  /** Full replacement (same validation as staff weekly shifts). [] removes the branch-level limit. */
+  async setBranchHours(branchId: string, hours: BranchHoursRangeDto[]): Promise<BranchHoursRangeDto[]> {
+    await this.assertBranchExists(branchId);
+    if (!hours.every(isValidShift)) throw new AppException(ErrorCode.SCHEDULE_INVALID_TIME_RANGE, HttpStatus.BAD_REQUEST);
+    const overlap = findShiftOverlap(hours);
+    if (overlap) throw new AppException(ErrorCode.SCHEDULE_SHIFT_OVERLAP, HttpStatus.BAD_REQUEST, { indexes: overlap });
+    await this.prisma.$transaction(async (tx) => {
+      await tx.branchHours.deleteMany({ where: { branchId } });
+      if (hours.length > 0) await tx.branchHours.createMany({ data: hours.map((h) => ({ branchId, ...h })) });
+    });
+    return this.getBranchHours(branchId);
+  }
+
+  // ───────────── Data loading ─────────────
+
+  private async assertBranchExists(branchId: string): Promise<void> {
+    if (!(await this.prisma.branch.count({ where: { id: branchId } }))) {
+      throw new AppException(ErrorCode.BRANCH_NOT_FOUND, HttpStatus.NOT_FOUND);
+    }
+  }
+
+  private async buildDayInput(query: AvailabilityQuery, now: Date): Promise<{ input: DayAvailabilityInput }> {
+    if (!isLocalDate(query.date)) throw new AppException(ErrorCode.INVALID_DATE_RANGE, HttpStatus.BAD_REQUEST, { reason: 'INVALID_DATE' });
+
+    // Service: public visibility rule (service AND its category active). Add-ons must be active add-ons of it.
+    const service = await this.prisma.service.findUnique({ where: { id: query.serviceId }, include: { category: true, addons: true } });
+    if (!service || !service.active || !service.category?.active) throw new AppException(ErrorCode.SERVICE_NOT_FOUND, HttpStatus.NOT_FOUND);
+    const addonIds = query.addonIds ?? [];
+    const addons = addonIds.map((id) => service.addons.find((a) => a.id === id && a.active));
+    if (addons.some((a) => !a)) throw new AppException(ErrorCode.ADDON_NOT_FOUND, HttpStatus.BAD_REQUEST);
+    const durationMinutes = service.durationMinutes + addons.reduce((sum, a) => sum + (a?.durationMinutes ?? 0), 0);
+
+    // Branch: visitor rule (branch AND its city active).
+    const branch = await this.prisma.branch.findUnique({ where: { id: query.branchId }, include: { city: true } });
+    if (!branch || !branch.active || !branch.city?.active) throw new AppException(ErrorCode.BRANCH_NOT_FOUND, HttpStatus.NOT_FOUND);
+
+    const day = toDbDate(query.date);
+    const weekday = weekdayOf(query.date);
+    const holiday = await this.prisma.holiday.count({
+      where: { active: true, startDate: { lte: day }, endDate: { gte: day }, OR: [{ branchId: null }, { branchId: branch.id }] },
+    });
+    const hourRows = await this.prisma.branchHours.findMany({ where: { branchId: branch.id } });
+    const branchHours: TimeRange[] | null = hourRows.length === 0
+      ? null
+      : hourRows.filter((h) => h.weekday === weekday).map((h) => ({ startTime: h.startTime, endTime: h.endTime }));
+
+    // Staff: active, assigned to this branch, performing this service.
+    const performers = await this.prisma.staffService.findMany({ where: { serviceId: service.id } });
+    const staffRows = await this.prisma.staff.findMany({
+      where: { id: { in: performers.map((p) => p.staffId) }, branchId: branch.id, active: true },
+    });
+    const staffIds = staffRows.map((s) => s.id);
+    const [shifts, exceptions, timeOff, busy] = await Promise.all([
+      this.prisma.staffWeeklyShift.findMany({ where: { staffId: { in: staffIds }, weekday } }),
+      this.prisma.staffScheduleException.findMany({ where: { staffId: { in: staffIds }, date: day, cancelledAt: null } }),
+      this.prisma.staffTimeOff.findMany({ where: { staffId: { in: staffIds }, cancelledAt: null, startDate: { lte: day }, endDate: { gte: day } } }),
+      this.busy.busyIntervals(staffIds, query.date),
+    ]);
+
+    return {
+      input: {
+        date: query.date,
+        now,
+        durationMinutes,
+        slotIntervalMinutes: SLOT_INTERVAL_MINUTES,
+        minLeadMinutes: MIN_LEAD_MINUTES,
+        maxDaysAhead: MAX_DAYS_AHEAD,
+        branchHours,
+        holiday: holiday > 0,
+        staff: staffIds.map((id) => ({
+          staffId: id,
+          shifts: shifts.filter((s) => s.staffId === id).map((s) => ({ startTime: s.startTime, endTime: s.endTime })),
+          exception: exceptions.find((e) => e.staffId === id) ?? null,
+          timeOff: timeOff
+            .filter((t) => t.staffId === id)
+            .map((t) => ({ startDate: fromDbDate(t.startDate), endDate: fromDbDate(t.endDate), startTime: t.startTime, endTime: t.endTime })),
+          busy: (busy.get(id) ?? []).filter((i) => i.end > i.start),
+        })),
+      },
+    };
+  }
+}

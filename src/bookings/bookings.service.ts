@@ -1,0 +1,287 @@
+import { HttpStatus, Injectable, Optional } from '@nestjs/common';
+import { CustomerNotifier, type CustomerEvent, type CustomerEventKind } from '../notifications/customer-notifier.service.js';
+import { AuditService } from '../audit/audit.service.js';
+import type { AuthUser } from '../auth/auth.decorators.js';
+import { toInstant } from '../availability/availability-engine.js';
+import { AvailabilityService } from '../availability/availability.service.js';
+import { AppException } from '../common/app.exception.js';
+import { ErrorCode } from '../common/error-codes.js';
+import { moneyFromApi, moneyToApi } from '../common/money.js';
+import { Prisma, type Booking, type BookingAddon } from '../generated/prisma/client.js';
+import type { BookingStatus } from '../generated/prisma/enums.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { calculateOrderPricing } from '../pricing/pricing-engine.js';
+import { fromDbDate, toDbDate, toMinutes } from '../staff/staff-rules.js';
+import {
+  ACTIVE_BOOKING_STATUSES,
+  canCustomerCancel,
+  checkAdminTransition,
+  customerCancellationFeePercent,
+  minutesOverlap,
+} from './booking-rules.js';
+import type { AdminBookingDto, AdminBookingQueryDto, CreateBookingDto, CustomerBookingDto } from './dto/booking.dto.js';
+
+/** Default VAT (backend AGENTS.md: settings.vatRate, default 0.15) until the settings table exists. */
+export const VAT_RATE = 0.15;
+
+type Db = Prisma.TransactionClient | PrismaService;
+type BookingRow = Booking & { addons: BookingAddon[] };
+
+/**
+ * P4 bookings. Creation: P3 availability gives the candidate staff; then, in ONE transaction, each candidate's staff
+ * row is locked (SELECT ... FOR UPDATE, in id order) and their active bookings on that date are re-checked before the
+ * insert, so two concurrent requests for the same staff time run one after the other and the second one sees the
+ * first booking. Prices are recalculated with the P1 engine from current catalog data; the client sends no amounts.
+ */
+@Injectable()
+export class BookingsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly availability: AvailabilityService,
+    private readonly audit: AuditService,
+    /** P7: customer notifications (in-app inside the transaction, email after commit). Optional for unit tests. */
+    @Optional() private readonly notifier?: CustomerNotifier,
+  ) {}
+
+  async create(customer: AuthUser, dto: CreateBookingDto, now: Date = new Date()): Promise<CustomerBookingDto> {
+    const query = { serviceId: dto.serviceId, branchId: dto.branchId, date: dto.date, addonIds: dto.addonIds ?? [], startTime: dto.startTime };
+    // Validates service + category, add-ons, branch + city, date window, schedules, holidays and existing bookings.
+    const candidates = [...(await this.availability.staffAvailableAt(query, now))].sort();
+    if (candidates.length === 0) throw slotUnavailable();
+
+    const service = await this.prisma.service.findUniqueOrThrow({ where: { id: dto.serviceId }, include: { addons: true } });
+    const branch = await this.prisma.branch.findUniqueOrThrow({ where: { id: dto.branchId }, include: { city: true } });
+    const addons = (dto.addonIds ?? []).map((id) => service.addons.find((a) => a.id === id)!);
+    const durationMinutes = service.durationMinutes + addons.reduce((s, a) => s + a.durationMinutes, 0);
+    const start = toMinutes(dto.startTime);
+    const end = start + durationMinutes;
+    const endTime = `${String(Math.floor(end / 60)).padStart(2, '0')}:${String(end % 60).padStart(2, '0')}`;
+
+    const discountable = addons.reduce((sum, a) => sum.add(a.price), new Prisma.Decimal(service.price));
+    const priced = calculateOrderPricing({
+      evaluatedAt: now,
+      vatRate: VAT_RATE,
+      // AGENTS.md: prices are VAT-inclusive; delivery fee is added before VAT is derived; discounts come first.
+      discountable: { amount: moneyToApi(discountable), taxable: true },
+      deliveryFee: { amount: moneyToApi(branch.city.deliveryFee), taxable: true },
+      discountTaxTreatment: 'REDUCES_TAXABLE_BASE',
+    });
+    if (!priced.ok) throw new AppException(ErrorCode.INTERNAL_ERROR, HttpStatus.INTERNAL_SERVER_ERROR);
+    const p = priced.breakdown;
+
+    const booking = await this.prisma.$transaction(async (tx) => {
+      for (const staffId of candidates) {
+        await tx.$queryRaw`SELECT id FROM staff WHERE id = ${staffId} FOR UPDATE`;
+        const taken = await tx.booking.findMany({
+          where: { staffId, date: toDbDate(dto.date), status: { in: [...ACTIVE_BOOKING_STATUSES] } },
+          select: { startTime: true, endTime: true },
+        });
+        if (taken.some((b) => minutesOverlap({ start, end }, { start: toMinutes(b.startTime), end: toMinutes(b.endTime) }))) continue;
+        const created = await tx.booking.create({
+          data: {
+            customerId: customer.id,
+            branchId: branch.id,
+            serviceId: service.id,
+            staffId,
+            date: toDbDate(dto.date),
+            startTime: dto.startTime,
+            endTime,
+            startsAt: new Date(toInstant(dto.date, start)),
+            endsAt: new Date(toInstant(dto.date, end)),
+            durationMinutes,
+            status: 'PENDING', // manual payment: confirmed by an admin (AGENTS.md)
+            paidAmount: new Prisma.Decimal(0),
+            paymentStatus: 'UNPAID', // P5: updated only by confirmed manual payments
+            serviceNameAr: service.nameAr,
+            servicePrice: service.price,
+            discountableAmount: moneyFromApi(p.discountableAmount),
+            discountAmount: moneyFromApi(p.discountAmount),
+            discountSource: p.discount?.source ?? null,
+            discountReference: p.discount?.reference ?? null,
+            deliveryFee: moneyFromApi(p.deliveryFee),
+            vatRate: new Prisma.Decimal(p.vatRate),
+            vatAmount: moneyFromApi(p.vatAmount),
+            totalPayable: moneyFromApi(p.totalPayable),
+            pricingBreakdown: p as unknown as Prisma.InputJsonValue,
+            customerNotes: dto.notes?.trim() || null,
+          },
+        });
+        if (addons.length > 0) {
+          await tx.bookingAddon.createMany({
+            data: addons.map((a) => ({ bookingId: created.id, addonId: a.id, nameAr: a.nameAr, price: a.price, durationMinutes: a.durationMinutes })),
+          });
+        }
+        await this.audit.record(tx, {
+          actorUserId: customer.id,
+          action: 'BOOKING_CREATED',
+          entityType: 'BOOKING',
+          entityId: created.id,
+          after: { status: 'PENDING', totalPayable: p.totalPayable },
+        });
+        await this.notifier?.record(tx, bookingEvent('BOOKING_CREATED', created));
+        return created;
+      }
+      throw slotUnavailable();
+    });
+    await this.notifier?.email(bookingEvent('BOOKING_CREATED', booking)); // P7: only after the commit
+    return toCustomerDto(await this.withAddons(this.prisma, booking));
+  }
+
+  // ───────────── Customer ─────────────
+
+  async listOwn(customerId: string): Promise<CustomerBookingDto[]> {
+    const rows = await this.prisma.booking.findMany({ where: { customerId }, orderBy: { startsAt: 'desc' }, take: 100 });
+    return (await this.withAddonsMany(rows)).map(toCustomerDto);
+  }
+
+  async getOwn(customerId: string, id: string): Promise<CustomerBookingDto> {
+    return toCustomerDto(await this.withAddons(this.prisma, await this.findOwned(customerId, id)));
+  }
+
+  /** Policy: only PENDING/CONFIRMED and before the start; fee 0/50/100 % recorded for the payments slice. */
+  async cancelOwn(customer: AuthUser, id: string, reason: string | undefined, now: Date = new Date()): Promise<CustomerBookingDto> {
+    const booking = await this.findOwned(customer.id, id);
+    const fee = customerCancellationFeePercent(booking.startsAt, now);
+    if (!canCustomerCancel(booking.status) || fee === null) throw new AppException(ErrorCode.BOOKING_CANNOT_CANCEL, HttpStatus.CONFLICT);
+    await this.prisma.$transaction(async (tx) => {
+      const changed = await tx.booking.updateMany({
+        where: { id, customerId: customer.id, status: booking.status },
+        data: { status: 'CANCELLED', cancelledAt: now, cancelledByUserId: customer.id, cancellationReason: reason || null, cancellationFeePercent: fee },
+      });
+      if (changed.count !== 1) throw new AppException(ErrorCode.BOOKING_CANNOT_CANCEL, HttpStatus.CONFLICT);
+      await this.audit.record(tx, {
+        actorUserId: customer.id,
+        action: 'BOOKING_CANCELLED_BY_CUSTOMER',
+        entityType: 'BOOKING',
+        entityId: id,
+        before: { status: booking.status },
+        after: { status: 'CANCELLED', cancellationFeePercent: fee },
+      });
+      await this.notifier?.record(tx, { ...bookingEvent('BOOKING_CANCELLED', booking), feePercent: fee });
+    });
+    await this.notifier?.email({ ...bookingEvent('BOOKING_CANCELLED', booking), feePercent: fee });
+    return this.getOwn(customer.id, id);
+  }
+
+  // ───────────── Admin ─────────────
+
+  async list(query: AdminBookingQueryDto): Promise<AdminBookingDto[]> {
+    const rows = await this.prisma.booking.findMany({
+      where: { status: query.status, branchId: query.branchId, date: query.date ? toDbDate(query.date) : undefined },
+      orderBy: { startsAt: 'asc' },
+      take: 200,
+    });
+    return (await this.withAddonsMany(rows)).map(toAdminDto);
+  }
+
+  async get(id: string): Promise<AdminBookingDto> {
+    const row = await this.prisma.booking.findUnique({ where: { id } });
+    if (!row) throw notFound();
+    return toAdminDto(await this.withAddons(this.prisma, row));
+  }
+
+  /** Allowed admin transitions only; the update is conditional on the status read, so concurrent changes conflict. */
+  async updateStatus(actor: AuthUser, id: string, to: BookingStatus, reason: string | undefined, now: Date = new Date()): Promise<AdminBookingDto> {
+    const row = await this.prisma.booking.findUnique({ where: { id } });
+    if (!row) throw notFound();
+    const problem = checkAdminTransition(row.status, to, row.startsAt, now);
+    if (problem) throw new AppException(ErrorCode.BOOKING_INVALID_TRANSITION, HttpStatus.CONFLICT, { from: row.status, to, reason: problem });
+    await this.prisma.$transaction(async (tx) => {
+      const cancel = to === 'CANCELLED'
+        ? { cancelledAt: now, cancelledByUserId: actor.id, cancellationReason: reason || null, cancellationFeePercent: 0 }
+        : {};
+      const changed = await tx.booking.updateMany({ where: { id, status: row.status }, data: { status: to, ...cancel } });
+      if (changed.count !== 1) throw new AppException(ErrorCode.BOOKING_INVALID_TRANSITION, HttpStatus.CONFLICT, { reason: 'CHANGED_CONCURRENTLY' });
+      await this.audit.record(tx, {
+        actorUserId: actor.id,
+        action: 'BOOKING_STATUS_CHANGED',
+        entityType: 'BOOKING',
+        entityId: id,
+        before: { status: row.status },
+        after: { status: to },
+      });
+      const kind = CUSTOMER_EVENT_FOR_STATUS[to];
+      if (kind) await this.notifier?.record(tx, bookingEvent(kind, row));
+    });
+    const kind = CUSTOMER_EVENT_FOR_STATUS[to];
+    if (kind) await this.notifier?.email(bookingEvent(kind, row));
+    return this.get(id);
+  }
+
+  // ───────────── Helpers ─────────────
+
+  private async findOwned(customerId: string, id: string): Promise<Booking> {
+    const row = await this.prisma.booking.findUnique({ where: { id } });
+    // Another customer's booking answers exactly like a missing one.
+    if (!row || row.customerId !== customerId) throw notFound();
+    return row;
+  }
+
+  private async withAddons(db: Db, row: Booking): Promise<BookingRow> {
+    return { ...row, addons: await db.bookingAddon.findMany({ where: { bookingId: row.id } }) };
+  }
+
+  private async withAddonsMany(rows: Booking[]): Promise<BookingRow[]> {
+    const addons = rows.length
+      ? await this.prisma.bookingAddon.findMany({ where: { bookingId: { in: rows.map((r) => r.id) } } })
+      : [];
+    return rows.map((r) => ({ ...r, addons: addons.filter((a) => a.bookingId === r.id) }));
+  }
+}
+
+/** P7: admin status changes that the customer is told about (NO_SHOW is not notified). */
+const CUSTOMER_EVENT_FOR_STATUS: Partial<Record<BookingStatus, CustomerEventKind>> = {
+  CONFIRMED: 'BOOKING_CONFIRMED',
+  CANCELLED: 'BOOKING_CANCELLED',
+  COMPLETED: 'BOOKING_COMPLETED',
+};
+
+function bookingEvent(kind: CustomerEventKind, b: Booking): CustomerEvent {
+  return { kind, customerId: b.customerId, bookingId: b.id, serviceNameAr: b.serviceNameAr, date: fromDbDate(b.date), startTime: b.startTime };
+}
+
+const notFound = () => new AppException(ErrorCode.BOOKING_NOT_FOUND, HttpStatus.NOT_FOUND);
+const slotUnavailable = () => new AppException(ErrorCode.BOOKING_SLOT_UNAVAILABLE, HttpStatus.CONFLICT);
+
+function toCustomerDto(b: BookingRow): CustomerBookingDto {
+  return {
+    id: b.id,
+    status: b.status,
+    date: fromDbDate(b.date),
+    startTime: b.startTime,
+    endTime: b.endTime,
+    startsAt: b.startsAt.toISOString(),
+    endsAt: b.endsAt.toISOString(),
+    durationMinutes: b.durationMinutes,
+    serviceId: b.serviceId,
+    serviceNameAr: b.serviceNameAr,
+    branchId: b.branchId,
+    addons: b.addons.map((a) => ({ id: a.addonId, nameAr: a.nameAr, price: moneyToApi(a.price), durationMinutes: a.durationMinutes })),
+    pricing: {
+      discountableAmount: moneyToApi(b.discountableAmount),
+      discountAmount: moneyToApi(b.discountAmount),
+      discountSource: b.discountSource,
+      deliveryFee: moneyToApi(b.deliveryFee),
+      vatRate: Number(b.vatRate),
+      vatAmount: moneyToApi(b.vatAmount),
+      totalPayable: moneyToApi(b.totalPayable),
+    },
+    customerNotes: b.customerNotes,
+    cancelledAt: b.cancelledAt ? b.cancelledAt.toISOString() : null,
+    cancellationFeePercent: b.cancellationFeePercent,
+    paymentStatus: b.paymentStatus,
+    paidAmount: moneyToApi(b.paidAmount),
+    createdAt: b.createdAt.toISOString(),
+  };
+}
+
+function toAdminDto(b: BookingRow): AdminBookingDto {
+  return {
+    ...toCustomerDto(b),
+    customerId: b.customerId,
+    staffId: b.staffId,
+    cancelledByUserId: b.cancelledByUserId,
+    cancellationReason: b.cancellationReason,
+    pricingBreakdown: b.pricingBreakdown,
+  };
+}

@@ -21,7 +21,9 @@
     "admin:set-password": "tsx scripts/set-admin-password.ts",
     "seed:parity": "node --env-file=.env scripts/seed-parity.mjs",
     "test:packages": "tsx scripts/package-mapper.test.ts",
-    "test:service-pricing": "tsx scripts/service-pricing.test.ts"
+    "test:service-pricing": "tsx scripts/service-pricing.test.ts",
+    "test:staff-rules": "tsx scripts/staff-rules.test.ts",
+    "test:staff": "tsx scripts/staff-access.test.ts"
   },
   "dependencies": {
     "@nestjs/common": "^12.5.1",
