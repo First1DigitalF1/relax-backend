@@ -253,6 +253,21 @@ await check('admin list/get: filters by status, method and booking; includes boo
   assert.equal(one.customerId, 'cust-alice');
 });
 
+await check('admin identity: payments include customer name, email and phone; missing account -> null; customer view excludes it', async () => {
+  const w = world();
+  w.db.tables.user!.push({ id: 'cust-alice', name: 'سارة', email: 'sara@example.test', phone: null, role: 'CLIENT', active: true });
+  const mine = await w.payments.submit(alice, 'bk-1', cash(100));
+  const other = await w.payments.submit(bob, 'bk-bob', cash(50));
+  assert.deepEqual((await w.payments.get(mine.id)).customer, { name: 'سارة', email: 'sara@example.test', phone: null });
+  const list = await w.payments.list({});
+  assert.equal(list.find((p) => p.id === other.id)!.customer, null, 'no user row for cust-bob');
+  assert.equal(list.find((p) => p.id === other.id)!.customerId, 'cust-bob');
+  for (const v of [mine, ...(await w.payments.listForBooking(alice, 'bk-1'))]) {
+    assert.ok(!('customer' in v));
+    assert.ok(!/sara@example|email/.test(JSON.stringify(v)));
+  }
+});
+
 await check('booking integration: customer booking view shows paymentStatus and paidAmount from confirmed payments', async () => {
   const w = world();
   const p = await w.payments.submit(alice, 'bk-1', cash(100));

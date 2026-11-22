@@ -98,10 +98,19 @@ export class CustomerBookingDto {
   @ApiProperty() createdAt!: string;
 }
 
+/** Admin-only customer contact details on bookings and payments (never in customer or staff responses). */
+export class CustomerContactDto {
+  @ApiProperty() name!: string;
+  @ApiProperty({ type: String, nullable: true }) email!: string | null;
+  @ApiProperty({ type: String, nullable: true }) phone!: string | null;
+}
+
 export class AdminBookingDto extends CustomerBookingDto {
   @ApiProperty() customerId!: string;
   @ApiProperty() staffId!: string;
   @ApiProperty({ type: String, nullable: true }) cancelledByUserId!: string | null;
   @ApiProperty({ type: String, nullable: true }) cancellationReason!: string | null;
   @ApiProperty({ description: 'P1 engine breakdown' }) pricingBreakdown!: unknown;
+  @ApiProperty({ type: () => CustomerContactDto, nullable: true, description: 'Admin only. Null if the account no longer exists.' })
+  customer!: CustomerContactDto | null;
 }

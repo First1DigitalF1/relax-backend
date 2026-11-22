@@ -17,6 +17,7 @@ import {
   sumAmounts,
 } from './payment-rules.js';
 import type { AdminPaymentDto, AdminPaymentQueryDto, PaymentDto, SubmitPaymentDto } from './dto/payment.dto.js';
+import type { CustomerContactDto } from '../bookings/dto/booking.dto.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -88,14 +89,24 @@ export class PaymentsService {
       take: 200,
     });
     const bookings = await this.prisma.booking.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.bookingId))] } } });
-    return rows.map((r) => toAdminDto(r, bookings.find((b) => b.id === r.bookingId)!));
+    const contacts = await this.customerContacts(rows.map((r) => r.customerId));
+    return rows.map((r) => toAdminDto(r, bookings.find((b) => b.id === r.bookingId)!, contacts.get(r.customerId) ?? null));
   }
 
   async get(id: string): Promise<AdminPaymentDto> {
     const payment = await this.prisma.payment.findUnique({ where: { id } });
     if (!payment) throw paymentNotFound();
     const booking = await this.prisma.booking.findUniqueOrThrow({ where: { id: payment.bookingId } });
-    return toAdminDto(payment, booking);
+    const contacts = await this.customerContacts([payment.customerId]);
+    return toAdminDto(payment, booking, contacts.get(payment.customerId) ?? null);
+  }
+
+  /** Admin views only: customer name, email and phone by user id (missing accounts are simply absent). */
+  private async customerContacts(ids: string[]): Promise<Map<string, CustomerContactDto>> {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return new Map();
+    const users = await this.prisma.user.findMany({ where: { id: { in: unique } }, select: { id: true, name: true, email: true, phone: true } });
+    return new Map(users.map((u) => [u.id, { name: u.name, email: u.email ?? null, phone: u.phone ?? null }]));
   }
 
   /** PENDING -> CONFIRMED once; recomputes the booking's paid amount and payment status. */
@@ -193,12 +204,13 @@ function toPaymentDto(p: Payment): PaymentDto {
   };
 }
 
-function toAdminDto(p: Payment, b: Booking): AdminPaymentDto {
+function toAdminDto(p: Payment, b: Booking, customer: CustomerContactDto | null): AdminPaymentDto {
   return {
     ...toPaymentDto(p),
     customerId: p.customerId,
     reviewedByUserId: p.reviewedByUserId,
     bookingTotal: moneyToApi(b.totalPayable),
     bookingPaidAmount: moneyToApi(b.paidAmount),
+    customer,
   };
 }

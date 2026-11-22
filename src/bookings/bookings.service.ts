@@ -20,7 +20,7 @@ import {
   customerCancellationFeePercent,
   minutesOverlap,
 } from './booking-rules.js';
-import type { AdminBookingDto, AdminBookingQueryDto, CreateBookingDto, CustomerBookingDto, StaffBookingDto } from './dto/booking.dto.js';
+import type { AdminBookingDto, AdminBookingQueryDto, CreateBookingDto, CustomerBookingDto, CustomerContactDto, StaffBookingDto } from './dto/booking.dto.js';
 
 /** Default VAT (backend AGENTS.md: settings.vatRate, default 0.15) until the settings table exists. */
 export const VAT_RATE = 0.15;
@@ -172,15 +172,24 @@ export class BookingsService {
       orderBy: { startsAt: 'asc' },
       take: 200,
     });
-    return (await this.withAddonsMany(rows)).map(toAdminDto);
+    const contacts = await this.customerContacts(rows.map((r) => r.customerId));
+    return (await this.withAddonsMany(rows)).map((b) => toAdminDto(b, contacts.get(b.customerId) ?? null));
   }
 
   async get(id: string): Promise<AdminBookingDto> {
     const row = await this.prisma.booking.findUnique({ where: { id } });
     if (!row) throw notFound();
-    return toAdminDto(await this.withAddons(this.prisma, row));
+    const contacts = await this.customerContacts([row.customerId]);
+    return toAdminDto(await this.withAddons(this.prisma, row), contacts.get(row.customerId) ?? null);
   }
 
+  /** Admin views only: customer name, email and phone by user id (missing accounts are simply absent). */
+  private async customerContacts(ids: string[]): Promise<Map<string, CustomerContactDto>> {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return new Map();
+    const users = await this.prisma.user.findMany({ where: { id: { in: unique } }, select: { id: true, name: true, email: true, phone: true } });
+    return new Map(users.map((u) => [u.id, { name: u.name, email: u.email ?? null, phone: u.phone ?? null }]));
+  }
 
   /** Allowed admin transitions only; the update is conditional on the status read, so concurrent changes conflict. */
   async updateStatus(actor: AuthUser, id: string, to: BookingStatus, reason: string | undefined, now: Date = new Date()): Promise<AdminBookingDto> {
@@ -355,7 +364,7 @@ function toCustomerDto(b: BookingRow): CustomerBookingDto {
   };
 }
 
-function toAdminDto(b: BookingRow): AdminBookingDto {
+function toAdminDto(b: BookingRow, customer: CustomerContactDto | null): AdminBookingDto {
   return {
     ...toCustomerDto(b),
     customerId: b.customerId,
@@ -363,5 +372,6 @@ function toAdminDto(b: BookingRow): AdminBookingDto {
     cancelledByUserId: b.cancelledByUserId,
     cancellationReason: b.cancellationReason,
     pricingBreakdown: b.pricingBreakdown,
+    customer,
   };
 }

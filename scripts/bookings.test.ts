@@ -347,6 +347,28 @@ await check('customer privacy: staff view has customer name + phone only; no ids
   assert.ok(!/customerId|staffId|pricing|totalPayable|price|paymentStatus|paidAmount|cust-alice|منى|sara@example/.test(json), json);
 });
 
+await check('admin identity: list/details include customer name, email and phone; missing phone -> null; missing account -> null', async () => {
+  const { db, service, a, b } = await staffWorld();
+  assert.deepEqual((await service.get(a.id)).customer, { name: 'سارة', email: 'sara@example.test', phone: '+966500000001' });
+  const list = await service.list({});
+  assert.deepEqual(list.find((x) => x.id === b.id)!.customer, { name: 'منى', email: 'mona@example.test', phone: null });
+  db.tables.user = db.tables.user!.filter((u) => u.id !== 'cust-alice');
+  const orphan = await service.get(a.id);
+  assert.equal(orphan.customer, null);
+  assert.equal(orphan.customerId, 'cust-alice');
+});
+
+await check('identity privacy: customer and staff booking views never include customer email or the admin contact object', async () => {
+  const { service, a } = await staffWorld();
+  for (const v of [await service.getOwn(alice.id, a.id), ...(await service.listOwn(alice.id))]) {
+    assert.ok(!('customer' in v), 'no customer object in the customer view');
+    assert.ok(!/sara@example|mona@example|email/.test(JSON.stringify(v)));
+  }
+  const staffView = await service.getForStaff('u-staff-a', a.id);
+  assert.deepEqual(Object.keys(staffView.customer).sort(), ['name', 'phone']);
+  assert.ok(!/email/.test(JSON.stringify(await service.listForStaff('u-staff-a'))));
+});
+
 await check('allowed: CONFIRMED -> COMPLETED / NO_SHOW after the start; audited as staff; completion notifies the customer', async () => {
   const { db, service, a, b, sent } = await staffWorld();
   await service.updateStatus(admin, a.id, 'CONFIRMED', undefined, NOW);
