@@ -12,11 +12,13 @@ import { IS_PUBLIC_KEY, ROLES_KEY, type AuthUser } from '../src/auth/auth.decora
 import { AvailabilityService } from '../src/availability/availability.service.js';
 import { checkAdminTransition, customerCancellationFeePercent } from '../src/bookings/booking-rules.js';
 import { PrismaBookingsBusySource } from '../src/bookings/bookings-busy.source.js';
-import { BookingsController, MyBookingsController } from '../src/bookings/bookings.controller.js';
+import { BookingsController, MyBookingsController, StaffBookingsController } from '../src/bookings/bookings.controller.js';
 import { BookingsService, VAT_RATE } from '../src/bookings/bookings.service.js';
-import { CreateBookingDto } from '../src/bookings/dto/booking.dto.js';
+import { CreateBookingDto, UpdateStaffBookingStatusDto } from '../src/bookings/dto/booking.dto.js';
 import { appValidationPipe } from '../src/common/validation.js';
 import { Prisma } from '../src/generated/prisma/client.js';
+import { CustomerNotifier } from '../src/notifications/customer-notifier.service.js';
+import { NotificationsService } from '../src/notifications/notifications.service.js';
 import { weekdayOf } from '../src/staff/staff-rules.js';
 import { FakePrisma } from './support/fake-prisma.js';
 
@@ -292,6 +294,117 @@ await check('admin list filters by status, date and branch', async () => {
   assert.deepEqual((await service.list({ status: 'CONFIRMED' })).map((x) => x.id), [b.id]);
   assert.equal((await service.list({ date: '2026-12-02' })).length, 0);
   assert.equal((await service.list({ branchId: 'br', date: DATE })).length, 2);
+});
+
+// ───────────── Staff: own assigned bookings ─────────────
+
+/** World with linked staff accounts, customer users and the P7 notifier (capturing mail). */
+async function staffWorld() {
+  const { db } = world(['st-a', 'st-b']);
+  db.tables.staff!.find((s) => s.id === 'st-a')!.userId = 'u-staff-a';
+  db.tables.staff!.find((s) => s.id === 'st-b')!.userId = 'u-staff-b';
+  db.tables.staff!.push({ id: 'st-off', branchId: 'br', active: false, userId: 'u-staff-off' });
+  db.tables.user!.push(
+    { id: 'cust-alice', name: 'سارة', phone: '+966500000001', email: 'sara@example.test', role: 'CLIENT', active: true, emailVerifiedAt: new Date() },
+    { id: 'cust-bob', name: 'منى', phone: null, email: 'mona@example.test', role: 'CLIENT', active: true, emailVerifiedAt: new Date() },
+  );
+  const sent: string[] = [];
+  const mail = { configured: true, send: async () => {}, sendNotification: async (m: { kind: string }) => { sent.push(m.kind); } };
+  const notifier = new CustomerNotifier(db as never, new NotificationsService(db as never), mail as never);
+  const availability = new AvailabilityService(db as never, new PrismaBookingsBusySource(db as never));
+  const service = new BookingsService(db as never, availability, new AuditService(db as never), notifier);
+  const a = await service.create(alice, req(), NOW); // assigned to st-a (first free in id order)
+  const b = await service.create(bob, req(), NOW); // st-a busy -> st-b
+  return { db, service, a, b, sent };
+}
+const staffA: AuthUser = { id: 'u-staff-a', role: 'STAFF' };
+const staffB: AuthUser = { id: 'u-staff-b', role: 'STAFF' };
+const AFTER_START = new Date('2026-12-01T08:00:00Z');
+
+await check('staff ownership: list and details show only bookings assigned to the caller; others answer 404', async () => {
+  const { service, a, b } = await staffWorld();
+  assert.deepEqual((await service.listForStaff('u-staff-a')).map((x) => x.id), [a.id]);
+  assert.deepEqual((await service.listForStaff('u-staff-b')).map((x) => x.id), [b.id]);
+  assert.equal((await service.getForStaff('u-staff-a', a.id)).id, a.id);
+  await rejects(service.getForStaff('u-staff-a', b.id), 'BOOKING_NOT_FOUND', 404);
+  await rejects(service.updateStatusAsStaff(staffA, b.id, 'COMPLETED', AFTER_START), 'BOOKING_NOT_FOUND', 404);
+  await rejects(service.getForStaff('u-staff-a', 'ghost'), 'BOOKING_NOT_FOUND', 404);
+});
+
+await check('inactive or unlinked staff profiles are refused (403 STAFF_PROFILE_NOT_FOUND)', async () => {
+  const { service, a } = await staffWorld();
+  await rejects(service.listForStaff('u-staff-off'), 'STAFF_PROFILE_NOT_FOUND', 403);
+  await rejects(service.listForStaff('u-nobody'), 'STAFF_PROFILE_NOT_FOUND', 403);
+  await rejects(service.updateStatusAsStaff({ id: 'u-staff-off', role: 'STAFF' }, a.id, 'COMPLETED', AFTER_START), 'STAFF_PROFILE_NOT_FOUND', 403);
+});
+
+await check('customer privacy: staff view has customer name + phone only; no ids, prices, payments or other customers', async () => {
+  const { service, a } = await staffWorld();
+  const view = await service.getForStaff('u-staff-a', a.id);
+  assert.deepEqual(view.customer, { name: 'سارة', phone: '+966500000001' });
+  assert.equal(view.serviceNameAr, 'مساج');
+  const json = JSON.stringify(await service.listForStaff('u-staff-a'));
+  assert.ok(!/customerId|staffId|pricing|totalPayable|price|paymentStatus|paidAmount|cust-alice|منى|sara@example/.test(json), json);
+});
+
+await check('allowed: CONFIRMED -> COMPLETED / NO_SHOW after the start; audited as staff; completion notifies the customer', async () => {
+  const { db, service, a, b, sent } = await staffWorld();
+  await service.updateStatus(admin, a.id, 'CONFIRMED', undefined, NOW);
+  await service.updateStatus(admin, b.id, 'CONFIRMED', undefined, NOW);
+  sent.length = 0;
+  const before = db.tables.notification!.length;
+  assert.equal((await service.updateStatusAsStaff(staffA, a.id, 'COMPLETED', AFTER_START)).status, 'COMPLETED');
+  assert.equal((await service.updateStatusAsStaff(staffB, b.id, 'NO_SHOW', AFTER_START)).status, 'NO_SHOW');
+  const audit = db.tables.auditLog!.filter((x) => x.action === 'BOOKING_STATUS_CHANGED' && x.after?.byStaff);
+  assert.deepEqual(audit.map((x) => [x.actorUserId, x.after.status]), [['u-staff-a', 'COMPLETED'], ['u-staff-b', 'NO_SHOW']]);
+  const added = db.tables.notification!.slice(before);
+  assert.deepEqual(added.map((n) => [n.userId, n.type]), [['cust-alice', 'CUSTOMER_BOOKING_COMPLETED']], 'NO_SHOW is not notified');
+  assert.deepEqual(sent, ['BOOKING_COMPLETED']);
+});
+
+await check('rejected: PENDING, before the start, final statuses, and CANCELLED/CONFIRMED targets', async () => {
+  const { db, service, a } = await staffWorld();
+  await rejects(service.updateStatusAsStaff(staffA, a.id, 'COMPLETED', AFTER_START), 'BOOKING_INVALID_TRANSITION', 409); // PENDING
+  await service.updateStatus(admin, a.id, 'CONFIRMED', undefined, NOW);
+  await rejects(service.updateStatusAsStaff(staffA, a.id, 'COMPLETED', NOW), 'BOOKING_INVALID_TRANSITION', 409); // not started
+  for (const to of ['CANCELLED', 'CONFIRMED', 'PENDING'] as const) {
+    await rejects(service.updateStatusAsStaff(staffA, a.id, to, AFTER_START), 'BOOKING_INVALID_TRANSITION', 409);
+  }
+  await service.updateStatusAsStaff(staffA, a.id, 'COMPLETED', AFTER_START);
+  await rejects(service.updateStatusAsStaff(staffA, a.id, 'NO_SHOW', AFTER_START), 'BOOKING_INVALID_TRANSITION', 409); // final
+  assert.equal(db.tables.booking!.find((x) => x.id === a.id)!.status, 'COMPLETED');
+  const v = appValidationPipe;
+  const meta = { type: 'body' as const, metatype: UpdateStaffBookingStatusDto };
+  for (const status of ['CANCELLED', 'CONFIRMED', 'PENDING', 'completed']) {
+    await assert.rejects(Promise.resolve().then(() => v.transform({ status }, meta)), status);
+  }
+  await assert.rejects(Promise.resolve().then(() => v.transform({ status: 'COMPLETED', staffId: 'st-b' }, meta)), 'no extra fields');
+});
+
+await check('concurrency: admin cancels while staff completes -> exactly one wins; staff never overrides a changed status', async () => {
+  const { db, service, a } = await staffWorld();
+  await service.updateStatus(admin, a.id, 'CONFIRMED', undefined, NOW);
+  const results = await Promise.allSettled([
+    service.updateStatusAsStaff(staffA, a.id, 'COMPLETED', AFTER_START),
+    service.updateStatus(admin, a.id, 'CANCELLED', 'إغلاق', AFTER_START),
+  ]);
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+  const final = db.tables.booking!.find((x) => x.id === a.id)!.status;
+  assert.ok(final === 'COMPLETED' || final === 'CANCELLED');
+  assert.equal(db.tables.auditLog!.filter((x) => x.action === 'BOOKING_STATUS_CHANGED' && x.entityId === a.id).length, 2, 'confirm + one winner');
+});
+
+await check('routes: staff bookings are STAFF-only and not public; admin and customer booking routes unchanged', () => {
+  const r = new Reflector();
+  const roles = (cls: { prototype: object }, h: string) =>
+    r.getAllAndOverride(ROLES_KEY, [(cls.prototype as unknown as Record<string, () => void>)[h]!, cls as never]);
+  for (const h of ['list', 'get', 'updateStatus']) {
+    assert.deepEqual(roles(StaffBookingsController, h), ['STAFF']);
+    assert.ok(!r.get(IS_PUBLIC_KEY, (StaffBookingsController.prototype as unknown as Record<string, () => void>)[h]!));
+  }
+  assert.deepEqual(roles(BookingsController, 'create'), ['CLIENT']);
+  for (const h of ['list', 'get', 'updateStatus']) assert.deepEqual(roles(BookingsController, h), ['ADMIN']);
+  for (const h of ['list', 'get', 'cancel']) assert.deepEqual(roles(MyBookingsController, h), ['CLIENT']);
 });
 
 console.log(`\n${passed} checks passed`);

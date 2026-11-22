@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { ArrayMaxSize, ArrayUnique, IsArray, IsEnum, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import { ArrayMaxSize, ArrayUnique, IsArray, IsEnum, IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 import { Trim } from '../../common/validation.js';
 import { BookingPaymentStatus, BookingStatus } from '../../generated/prisma/enums.js';
 
@@ -25,6 +25,30 @@ export class UpdateBookingStatusDto {
   @IsEnum(BookingStatus)
   status!: BookingStatus;
   @ApiPropertyOptional({ maxLength: 500 }) @IsOptional() @Trim() @IsString() @MaxLength(500) reason?: string;
+}
+
+/** Staff may only mark their own CONFIRMED bookings as completed or no-show. */
+export class UpdateStaffBookingStatusDto {
+  @ApiProperty({ enum: ['COMPLETED', 'NO_SHOW'] })
+  @IsIn(['COMPLETED', 'NO_SHOW'])
+  status!: 'COMPLETED' | 'NO_SHOW';
+}
+
+/** Staff view of an assigned booking: what is needed for the visit. No prices, payments or customer/staff ids. */
+export class StaffBookingDto {
+  @ApiProperty() id!: string;
+  @ApiProperty({ enum: BookingStatus }) status!: BookingStatus;
+  @ApiProperty() date!: string;
+  @ApiProperty() startTime!: string;
+  @ApiProperty() endTime!: string;
+  @ApiProperty() startsAt!: string;
+  @ApiProperty() endsAt!: string;
+  @ApiProperty() durationMinutes!: number;
+  @ApiProperty() serviceNameAr!: string;
+  @ApiProperty() branchId!: string;
+  @ApiProperty({ description: 'Add-on names and minutes (no prices)' }) addons!: { nameAr: string; durationMinutes: number }[];
+  @ApiProperty({ type: String, nullable: true }) customerNotes!: string | null;
+  @ApiProperty({ description: 'Customer name and phone only' }) customer!: { name: string; phone: string | null };
 }
 
 export class AdminBookingQueryDto {

@@ -9,7 +9,9 @@ import {
   CancelBookingDto,
   CreateBookingDto,
   CustomerBookingDto,
+  StaffBookingDto,
   UpdateBookingStatusDto,
+  UpdateStaffBookingStatusDto,
 } from './dto/booking.dto.js';
 
 /** P4: create (verified customers) and admin management. */
@@ -52,6 +54,37 @@ export class BookingsController {
   @ApiConflictResponse({ type: ErrorResponseDto, description: 'BOOKING_INVALID_TRANSITION' })
   updateStatus(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: UpdateBookingStatusDto): Promise<AdminBookingDto> {
     return this.bookings.updateStatus(user, id, dto.status, dto.reason);
+  }
+}
+
+/** Staff: only bookings assigned to the caller's active staff profile; CONFIRMED -> COMPLETED | NO_SHOW after start. */
+@ApiTags('bookings')
+@Roles('STAFF')
+@ApiAuthErrors()
+@Controller('me/staff/bookings')
+export class StaffBookingsController {
+  constructor(private readonly bookings: BookingsService) {}
+
+  @Get()
+  @ApiOkResponse({ type: [StaffBookingDto] })
+  list(@CurrentUser() user: AuthUser): Promise<StaffBookingDto[]> {
+    return this.bookings.listForStaff(user.id);
+  }
+
+  @Get(':id')
+  @ApiOkResponse({ type: StaffBookingDto })
+  @ApiNotFoundError('BOOKING_NOT_FOUND (also for another staff member\'s booking)')
+  get(@CurrentUser() user: AuthUser, @Param('id') id: string): Promise<StaffBookingDto> {
+    return this.bookings.getForStaff(user.id, id);
+  }
+
+  @Patch(':id/status')
+  @ApiOkResponse({ type: StaffBookingDto })
+  @ApiValidationError()
+  @ApiNotFoundError('BOOKING_NOT_FOUND')
+  @ApiConflictResponse({ type: ErrorResponseDto, description: 'BOOKING_INVALID_TRANSITION (not CONFIRMED, not started yet, or changed concurrently)' })
+  updateStatus(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: UpdateStaffBookingStatusDto): Promise<StaffBookingDto> {
+    return this.bookings.updateStatusAsStaff(user, id, dto.status);
   }
 }
 

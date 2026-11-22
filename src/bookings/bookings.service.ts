@@ -16,10 +16,11 @@ import {
   ACTIVE_BOOKING_STATUSES,
   canCustomerCancel,
   checkAdminTransition,
+  checkStaffTransition,
   customerCancellationFeePercent,
   minutesOverlap,
 } from './booking-rules.js';
-import type { AdminBookingDto, AdminBookingQueryDto, CreateBookingDto, CustomerBookingDto } from './dto/booking.dto.js';
+import type { AdminBookingDto, AdminBookingQueryDto, CreateBookingDto, CustomerBookingDto, StaffBookingDto } from './dto/booking.dto.js';
 
 /** Default VAT (backend AGENTS.md: settings.vatRate, default 0.15) until the settings table exists. */
 export const VAT_RATE = 0.15;
@@ -180,6 +181,7 @@ export class BookingsService {
     return toAdminDto(await this.withAddons(this.prisma, row));
   }
 
+
   /** Allowed admin transitions only; the update is conditional on the status read, so concurrent changes conflict. */
   async updateStatus(actor: AuthUser, id: string, to: BookingStatus, reason: string | undefined, now: Date = new Date()): Promise<AdminBookingDto> {
     const row = await this.prisma.booking.findUnique({ where: { id } });
@@ -206,6 +208,84 @@ export class BookingsService {
     const kind = CUSTOMER_EVENT_FOR_STATUS[to];
     if (kind) await this.notifier?.email(bookingEvent(kind, row));
     return this.get(id);
+  }
+
+  // ───────────── Staff (own assigned bookings only) ─────────────
+
+  async listForStaff(userId: string): Promise<StaffBookingDto[]> {
+    const staffId = await this.ownStaffId(userId);
+    const rows = await this.prisma.booking.findMany({ where: { staffId }, orderBy: { startsAt: 'asc' }, take: 200 });
+    return this.toStaffDtos(await this.withAddonsMany(rows));
+  }
+
+  async getForStaff(userId: string, id: string): Promise<StaffBookingDto> {
+    const staffId = await this.ownStaffId(userId);
+    const row = await this.prisma.booking.findUnique({ where: { id } });
+    // Another staff member's booking answers exactly like a missing one.
+    if (!row || row.staffId !== staffId) throw notFound();
+    return (await this.toStaffDtos([await this.withAddons(this.prisma, row)]))[0]!;
+  }
+
+  /**
+   * CONFIRMED -> COMPLETED | NO_SHOW on the caller's own booking, after its start time. The update is conditional on
+   * the booking still being this staff member's CONFIRMED booking, so concurrent admin/staff changes conflict (409).
+   */
+  async updateStatusAsStaff(actor: AuthUser, id: string, to: BookingStatus, now: Date = new Date()): Promise<StaffBookingDto> {
+    const staffId = await this.ownStaffId(actor.id);
+    const row = await this.prisma.booking.findUnique({ where: { id } });
+    if (!row || row.staffId !== staffId) throw notFound();
+    const problem = checkStaffTransition(row.status, to, row.startsAt, now);
+    if (problem) throw new AppException(ErrorCode.BOOKING_INVALID_TRANSITION, HttpStatus.CONFLICT, { from: row.status, to, reason: problem });
+    await this.prisma.$transaction(async (tx) => {
+      const changed = await tx.booking.updateMany({ where: { id, staffId, status: 'CONFIRMED' }, data: { status: to } });
+      if (changed.count !== 1) throw new AppException(ErrorCode.BOOKING_INVALID_TRANSITION, HttpStatus.CONFLICT, { reason: 'CHANGED_CONCURRENTLY' });
+      await this.audit.record(tx, {
+        actorUserId: actor.id,
+        action: 'BOOKING_STATUS_CHANGED',
+        entityType: 'BOOKING',
+        entityId: id,
+        before: { status: row.status },
+        after: { status: to, byStaff: true },
+      });
+      const kind = CUSTOMER_EVENT_FOR_STATUS[to];
+      if (kind) await this.notifier?.record(tx, bookingEvent(kind, row));
+    });
+    const kind = CUSTOMER_EVENT_FOR_STATUS[to];
+    if (kind) await this.notifier?.email(bookingEvent(kind, row));
+    return this.getForStaff(actor.id, id);
+  }
+
+  /** The caller's active staff profile; unlinked or inactive profiles are refused like the other /me staff routes. */
+  private async ownStaffId(userId: string): Promise<string> {
+    const staff = await this.prisma.staff.findUnique({ where: { userId } });
+    if (!staff || !staff.active) throw new AppException(ErrorCode.STAFF_PROFILE_NOT_FOUND, HttpStatus.FORBIDDEN);
+    return staff.id;
+  }
+
+  /** Staff view: the customer's name and phone only (no ids, prices or payment data). */
+  private async toStaffDtos(rows: BookingRow[]): Promise<StaffBookingDto[]> {
+    const ids = [...new Set(rows.map((r) => r.customerId))];
+    const customers = ids.length
+      ? await this.prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, phone: true } })
+      : [];
+    return rows.map((b) => {
+      const c = customers.find((u) => u.id === b.customerId);
+      return {
+        id: b.id,
+        status: b.status,
+        date: fromDbDate(b.date),
+        startTime: b.startTime,
+        endTime: b.endTime,
+        startsAt: b.startsAt.toISOString(),
+        endsAt: b.endsAt.toISOString(),
+        durationMinutes: b.durationMinutes,
+        serviceNameAr: b.serviceNameAr,
+        branchId: b.branchId,
+        addons: b.addons.map((a) => ({ nameAr: a.nameAr, durationMinutes: a.durationMinutes })),
+        customerNotes: b.customerNotes,
+        customer: { name: c?.name ?? '', phone: c?.phone ?? null },
+      };
+    });
   }
 
   // ───────────── Helpers ─────────────

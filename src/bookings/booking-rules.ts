@@ -29,6 +29,16 @@ export function checkAdminTransition(from: BookingStatus, to: BookingStatus, sta
 }
 
 /**
+ * Staff transitions on their own assigned bookings: only CONFIRMED -> COMPLETED | NO_SHOW, and only once the booking
+ * start time has passed. Staff never confirm, cancel or touch PENDING / final bookings.
+ */
+export function checkStaffTransition(from: BookingStatus, to: BookingStatus, startsAt: Date, now: Date): TransitionProblem {
+  if (from !== 'CONFIRMED' || (to !== 'COMPLETED' && to !== 'NO_SHOW')) return 'INVALID_TRANSITION';
+  if (now.getTime() < startsAt.getTime()) return 'NOT_STARTED_YET';
+  return null;
+}
+
+/**
  * Customer cancellation policy (backend AGENTS.md business defaults): >= 12 h before the start: no fee;
  * 3-12 h: 50 %; < 3 h: 100 %. After the start time the customer can no longer cancel (null).
  * Only PENDING or CONFIRMED bookings can be cancelled. Admin-initiated cancellation never carries a fee.
