@@ -14,7 +14,7 @@ const isLoginRoute = (ctx: ExecutionContext): boolean =>
  * - `login`: routes marked with @LoginRateLimit(), 5 attempts / minute per IP + email.
  * Exceeding either returns 429 `{ error: { code: "RATE_LIMITED" } }`.
  * In-memory storage: fine for one API instance; use a shared store (e.g. Redis) when scaling out.
- * Behind a reverse proxy, enable Express `trust proxy` so `req.ip` is the real client IP.
+ * Behind a reverse proxy, `req.ip` is the real client IP via Express `trust proxy` (fixed hop count, common/trust-proxy.ts).
  */
 export const throttlerOptions: ThrottlerModuleOptions = {
   throttlers: [

@@ -1,12 +1,17 @@
 import 'reflect-metadata';
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module.js';
+import { applyTrustProxy } from './common/trust-proxy.js';
 import { appValidationPipe } from './common/validation.js';
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  // Real client IP for rate limiting behind a fixed number of reverse proxies (see common/trust-proxy.ts).
+  const hops = applyTrustProxy(app, process.env);
+  if (hops > 0) Logger.log(`Trusting ${hops} reverse proxy hop(s) for client IPs`, 'Bootstrap');
 
   app.setGlobalPrefix('api/v1');
   app.enableCors({

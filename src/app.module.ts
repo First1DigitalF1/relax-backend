@@ -19,6 +19,7 @@ import { AvailabilityModule } from './availability/availability.module.js';
 import { BookingsModule } from './bookings/bookings.module.js';
 import { PaymentsModule } from './payments/payments.module.js';
 import { CustomerNotificationsModule } from './notifications/customer-notifications.module.js';
+import { HealthModule } from './health/health.module.js';
 
 @Module({
   imports: [
@@ -39,6 +40,7 @@ import { CustomerNotificationsModule } from './notifications/customer-notificati
     BookingsModule,
     PaymentsModule,
     CustomerNotificationsModule,
+    HealthModule,
   ],
   providers: [
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
