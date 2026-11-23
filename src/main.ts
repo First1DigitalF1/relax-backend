@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+// Must run before app.module (which loads the CommonJS @nestjs/throttler); see common/esm-require-bridge.ts.
+import './common/esm-require-bridge.js';
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
