@@ -1,7 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsEnum, IsNumber, IsOptional, IsString, Matches, MaxLength, Min, MinLength } from 'class-validator';
 import { Trim } from '../../common/validation.js';
-import { PaymentMethod, PaymentStatus } from '../../generated/prisma/enums.js';
+import { BookingStatus, PaymentMethod, PaymentStatus } from '../../generated/prisma/enums.js';
 import { CustomerContactDto } from '../../bookings/dto/booking.dto.js';
 
 export class SubmitPaymentDto {
@@ -47,6 +47,8 @@ export class AdminPaymentDto extends PaymentDto {
   @ApiProperty({ type: String, nullable: true }) reviewedByUserId!: string | null;
   @ApiProperty({ description: 'Booking total (SAR)' }) bookingTotal!: number;
   @ApiProperty({ description: 'Confirmed so far on the booking (SAR)' }) bookingPaidAmount!: number;
+  @ApiProperty({ enum: BookingStatus, description: 'Status of the booking (payments of cancelled / no-show bookings cannot be confirmed)' })
+  bookingStatus!: BookingStatus;
   @ApiProperty({ type: () => CustomerContactDto, nullable: true, description: 'Admin only. Null if the account no longer exists.' })
   customer!: CustomerContactDto | null;
 }

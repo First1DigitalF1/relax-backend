@@ -26,6 +26,9 @@ import type { AdminBookingDto, AdminBookingQueryDto, CreateBookingDto, CustomerB
 export const VAT_RATE = 0.15;
 
 type Db = Prisma.TransactionClient | PrismaService;
+
+/** Rejection reason recorded on pending payment requests when their booking is cancelled. */
+export const BOOKING_CANCELLED_PAYMENT_REASON = 'تم إلغاء الحجز';
 type BookingRow = Booking & { addons: BookingAddon[] };
 
 /**
@@ -150,6 +153,7 @@ export class BookingsService {
         data: { status: 'CANCELLED', cancelledAt: now, cancelledByUserId: customer.id, cancellationReason: reason || null, cancellationFeePercent: fee },
       });
       if (changed.count !== 1) throw new AppException(ErrorCode.BOOKING_CANNOT_CANCEL, HttpStatus.CONFLICT);
+      await this.rejectPendingPayments(tx, customer.id, id, now);
       await this.audit.record(tx, {
         actorUserId: customer.id,
         action: 'BOOKING_CANCELLED_BY_CUSTOMER',
@@ -203,6 +207,7 @@ export class BookingsService {
         : {};
       const changed = await tx.booking.updateMany({ where: { id, status: row.status }, data: { status: to, ...cancel } });
       if (changed.count !== 1) throw new AppException(ErrorCode.BOOKING_INVALID_TRANSITION, HttpStatus.CONFLICT, { reason: 'CHANGED_CONCURRENTLY' });
+      if (to === 'CANCELLED') await this.rejectPendingPayments(tx, actor.id, id, now);
       await this.audit.record(tx, {
         actorUserId: actor.id,
         action: 'BOOKING_STATUS_CHANGED',
@@ -298,6 +303,30 @@ export class BookingsService {
   }
 
   // ───────────── Helpers ─────────────
+
+  /**
+   * A cancelled booking keeps no pending payment request: each PENDING one is rejected (conditional update, audited)
+   * in the cancellation transaction. Payment confirmation locks the booking row first, so it either sees the
+   * cancellation (409 BOOKING_NOT_PAYABLE) or commits before it (then the payment is no longer PENDING here).
+   */
+  private async rejectPendingPayments(tx: Prisma.TransactionClient, actorUserId: string, bookingId: string, now: Date): Promise<void> {
+    const pending = await tx.payment.findMany({ where: { bookingId, status: 'PENDING' }, select: { id: true } });
+    for (const { id } of pending) {
+      const changed = await tx.payment.updateMany({
+        where: { id, status: 'PENDING' },
+        data: { status: 'REJECTED', reviewedAt: now, reviewedByUserId: null, rejectionReason: BOOKING_CANCELLED_PAYMENT_REASON },
+      });
+      if (changed.count !== 1) continue;
+      await this.audit.record(tx, {
+        actorUserId,
+        action: 'PAYMENT_REJECTED',
+        entityType: 'PAYMENT',
+        entityId: id,
+        before: { status: 'PENDING' },
+        after: { status: 'REJECTED', bookingId, reason: 'BOOKING_CANCELLED' },
+      });
+    }
+  }
 
   private async findOwned(customerId: string, id: string): Promise<Booking> {
     const row = await this.prisma.booking.findUnique({ where: { id } });

@@ -115,6 +115,9 @@ export class PaymentsService {
     if (!payment) throw paymentNotFound();
     const event = await this.prisma.$transaction(async (tx) => {
       const booking = await this.lockBooking(tx, payment.bookingId);
+      // A cancelled / no-show booking is never marked paid (checked under the booking row lock, so a concurrent
+      // cancellation is either seen here or waits for this confirmation to commit).
+      if (!PAYABLE_BOOKING_STATUSES.includes(booking.status)) throw new AppException(ErrorCode.BOOKING_NOT_PAYABLE, HttpStatus.CONFLICT);
       const changed = await tx.payment.updateMany({
         where: { id, status: 'PENDING' },
         data: { status: 'CONFIRMED', reviewedAt: now, reviewedByUserId: actor.id },
@@ -211,6 +214,7 @@ function toAdminDto(p: Payment, b: Booking, customer: CustomerContactDto | null)
     reviewedByUserId: p.reviewedByUserId,
     bookingTotal: moneyToApi(b.totalPayable),
     bookingPaidAmount: moneyToApi(b.paidAmount),
+    bookingStatus: b.status,
     customer,
   };
 }

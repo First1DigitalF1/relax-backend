@@ -10,7 +10,7 @@ import { Reflector } from '@nestjs/core';
 import { AuditService } from '../src/audit/audit.service.js';
 import { IS_PUBLIC_KEY, ROLES_KEY, type AuthUser } from '../src/auth/auth.decorators.js';
 import { AvailabilityService } from '../src/availability/availability.service.js';
-import { BookingsService } from '../src/bookings/bookings.service.js';
+import { BOOKING_CANCELLED_PAYMENT_REASON, BookingsService } from '../src/bookings/bookings.service.js';
 import { appValidationPipe } from '../src/common/validation.js';
 import { Prisma } from '../src/generated/prisma/client.js';
 import { SubmitPaymentDto } from '../src/payments/dto/payment.dto.js';
@@ -266,6 +266,48 @@ await check('admin identity: payments include customer name, email and phone; mi
     assert.ok(!('customer' in v));
     assert.ok(!/sara@example|email/.test(JSON.stringify(v)));
   }
+});
+
+// ───────────── Batch 3a: cancelled bookings and payments ─────────────
+const BEFORE_START = new Date('2026-11-20T09:00:00Z'); // bk-* start 2026-12-01: > 12 h ahead (no fee)
+const bookingsOf = (w: ReturnType<typeof world>) => new BookingsService(w.db as never, {} as AvailabilityService, new AuditService(w.db as never));
+
+await check('customer cancellation rejects the pending payment in the same transaction (reason recorded, audited)', async () => {
+  const w = world();
+  const p = await w.payments.submit(alice, 'bk-1', cash(400.5));
+  const view = await bookingsOf(w).cancelOwn(alice, 'bk-1', undefined, BEFORE_START);
+  assert.equal(view.status, 'CANCELLED');
+  const row = w.db.tables.payment!.find((x) => x.id === p.id)!;
+  assert.deepEqual([row.status, row.rejectionReason, row.reviewedByUserId], ['REJECTED', BOOKING_CANCELLED_PAYMENT_REASON, null]);
+  assert.ok(w.db.tables.auditLog!.some((a) => a.action === 'PAYMENT_REJECTED' && a.entityId === p.id));
+  assert.equal(bk(w).paymentStatus, 'UNPAID');
+  await rejects(w.payments.confirm(admin, p.id), 'BOOKING_NOT_PAYABLE', 409);
+});
+
+await check('admin cancellation rejects the pending payment; confirmed payments are left untouched', async () => {
+  const w = world();
+  const first = await w.payments.submit(alice, 'bk-1', cash(100));
+  await w.payments.confirm(admin, first.id);
+  const second = await w.payments.submit(alice, 'bk-1', cash(50));
+  await bookingsOf(w).updateStatus(admin, 'bk-1', 'CANCELLED', 'test', BEFORE_START);
+  const rows = Object.fromEntries(w.db.tables.payment!.map((x) => [x.id, x.status]));
+  assert.deepEqual([rows[first.id], rows[second.id]], ['CONFIRMED', 'REJECTED']);
+  assert.equal(Number(bk(w).paidAmount), 100, 'paid amount unchanged by the rejection');
+});
+
+await check('confirm refuses payments of cancelled or no-show bookings (409 BOOKING_NOT_PAYABLE); payment stays PENDING', async () => {
+  for (const status of ['CANCELLED', 'NO_SHOW']) {
+    const w = world();
+    const p = await w.payments.submit(alice, 'bk-1', cash(100));
+    bk(w).status = status; // e.g. a record left PENDING before this fix
+    await rejects(w.payments.confirm(admin, p.id), 'BOOKING_NOT_PAYABLE', 409);
+    assert.equal(w.db.tables.payment!.find((x) => x.id === p.id)!.status, 'PENDING', status);
+    assert.equal(Number(bk(w).paidAmount), 0);
+  }
+  const w = world();
+  const p = await w.payments.submit(alice, 'bk-1', cash(100));
+  assert.equal((await w.payments.get(p.id)).bookingStatus, 'PENDING', 'admin payment view carries the booking status');
+  assert.equal((await w.payments.confirm(admin, p.id)).status, 'CONFIRMED', 'payable bookings still confirm normally');
 });
 
 await check('booking integration: customer booking view shows paymentStatus and paidAmount from confirmed payments', async () => {

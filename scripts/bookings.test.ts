@@ -45,15 +45,17 @@ class P4Fake extends FakePrisma {
   booking: Model;
   bookingAddon: Model;
   branchHours: Model;
+  payment: Model; // cancellation rejects pending payments (Batch 3a)
   locks: string[] = [];
   private queue: Promise<unknown> = Promise.resolve();
   constructor() {
     super();
     const model = (t: string, p: string) => (this as unknown as { model: (t: string, p: string) => Model }).model(t, p);
-    Object.assign(this.tables, { booking: [], bookingAddon: [], branchHours: [] });
+    Object.assign(this.tables, { booking: [], bookingAddon: [], branchHours: [], payment: [] });
     this.booking = model('booking', 'bk');
     this.bookingAddon = model('bookingAddon', 'ba');
     this.branchHours = model('branchHours', 'bh');
+    this.payment = model('payment', 'pay');
   }
   override async $queryRaw(strings: TemplateStringsArray, ...values: unknown[]) {
     if (/FOR UPDATE/.test(strings.join('?'))) this.locks.push(String(values[0]));
