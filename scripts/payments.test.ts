@@ -36,7 +36,7 @@ async function rejects(p: Promise<unknown>, code: string, status?: number): Prom
 type Model = FakePrisma['user'];
 /** FakePrisma + bookings/payments, booking row lock, transactions serialized like PostgreSQL row locks. */
 class P5Fake extends FakePrisma {
-  booking: Model;
+  override booking: Model;
   bookingAddon: Model;
   payment: Model;
   locks: string[] = [];

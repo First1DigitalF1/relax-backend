@@ -21,6 +21,7 @@ import {
   type Shift,
 } from './staff-rules.js';
 import { lockStaff, StaffService } from './staff.service.js';
+import { activeFutureBookings, bookingsInRange, bookingsOutsideShifts, staffBookingConflict, withinHours } from './staff-booking-conflicts.js';
 
 export interface ShiftDto {
   id: string;
@@ -143,6 +144,12 @@ export class StaffScheduleService {
 
     return this.prisma.$transaction(async (tx) => {
       const staff = await lockStaff(tx, staffId);
+      const bookings = await activeFutureBookings(tx, staffId, new Date());
+      if (bookings.length > 0) {
+        const exceptions = await tx.staffScheduleException.findMany({ where: { staffId, cancelledAt: null }, select: { date: true } });
+        const stranded = bookingsOutsideShifts(bookings, shifts, new Set(exceptions.map((e) => fromDbDate(e.date))));
+        if (stranded.length > 0) throw staffBookingConflict(stranded);
+      }
       const before = (await tx.staffWeeklyShift.findMany({ where: { staffId } })).map(toShiftDto).sort(shiftOrder);
       await tx.staffWeeklyShift.deleteMany({ where: { staffId } });
       if (shifts.length > 0) await tx.staffWeeklyShift.createMany({ data: shifts.map((s) => ({ staffId, ...s })) });
@@ -178,6 +185,10 @@ export class StaffScheduleService {
       const date = toDbDate(dto.date);
       const taken = await tx.staffScheduleException.findFirst({ where: { staffId, date, cancelledAt: null }, select: { id: true } });
       if (taken) throw new AppException(ErrorCode.SCHEDULE_EXCEPTION_DATE_TAKEN, HttpStatus.CONFLICT, { exceptionId: taken.id });
+      // A day off strands every booking of that date; custom hours strand bookings outside them.
+      const stranded = (await activeFutureBookings(tx, staffId, new Date()))
+        .filter((b) => b.date === dto.date && (dto.dayOff || !withinHours(b, dto.startTime!, dto.endTime!)));
+      if (stranded.length > 0) throw staffBookingConflict(stranded);
       const row = await tx.staffScheduleException.create({
         data: {
           staffId,
@@ -206,6 +217,14 @@ export class StaffScheduleService {
       const row = await tx.staffScheduleException.findFirst({ where: { id: exceptionId, staffId } });
       if (!row) throw new AppException(ErrorCode.SCHEDULE_EXCEPTION_NOT_FOUND, HttpStatus.NOT_FOUND);
       if (row.cancelledAt) throw new AppException(ErrorCode.ALREADY_CANCELLED, HttpStatus.CONFLICT);
+      // Batch 3c: the date falls back to the weekly schedule; refuse if that leaves an active booking uncovered.
+      const date = fromDbDate(row.date);
+      const onDate = (await activeFutureBookings(tx, staffId, new Date())).filter((b) => b.date === date);
+      if (onDate.length > 0) {
+        const shifts = await tx.staffWeeklyShift.findMany({ where: { staffId }, select: { weekday: true, startTime: true, endTime: true } });
+        const stranded = bookingsOutsideShifts(onDate, shifts, new Set());
+        if (stranded.length > 0) throw staffBookingConflict(stranded);
+      }
       const updated = await tx.staffScheduleException.update({ where: { id: exceptionId }, data: { cancelledAt: new Date() } });
       const out = toExceptionDto(updated);
       await this.audit.record(tx, {
@@ -245,6 +264,8 @@ export class StaffScheduleService {
       if (conflicts.length > 0) {
         throw new AppException(ErrorCode.TIME_OFF_OVERLAP, HttpStatus.CONFLICT, { conflictingIds: conflicts.map((c) => c.id) });
       }
+      const stranded = bookingsInRange(await activeFutureBookings(tx, staffId, new Date()), range);
+      if (stranded.length > 0) throw staffBookingConflict(stranded);
       const row = await tx.staffTimeOff.create({
         data: {
           staffId,

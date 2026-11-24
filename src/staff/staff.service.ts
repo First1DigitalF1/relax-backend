@@ -8,6 +8,7 @@ import { optionalText, rejectNullFields } from '../common/validation.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { activeFutureBookings, staffBookingConflict } from './staff-booking-conflicts.js';
 import type {
   CreateStaffAccountDto,
   CreateStaffDto,
@@ -261,6 +262,9 @@ export class StaffService {
     const row = await this.prisma.$transaction(async (tx) => {
       const existing = await lockStaff(tx, id);
       if (!existing.active) return existing;
+      // Batch 3c: never strand active future bookings (reassign or cancel them first). Checked under the staff lock.
+      const stranded = await activeFutureBookings(tx, id, new Date());
+      if (stranded.length > 0) throw staffBookingConflict(stranded);
       // Disabling the account also revokes its sessions (tokenVersion + 1), so they stay dead after a reactivation.
       if (existing.userId) {
         await tx.user.update({ where: { id: existing.userId }, data: { active: false, tokenVersion: { increment: 1 } } });

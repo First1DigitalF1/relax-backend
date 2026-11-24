@@ -40,7 +40,7 @@ async function rejects(p: Promise<unknown>, code: string): Promise<void> {
 type Model = FakePrisma['user'];
 /** FakePrisma + bookings/payments; transactions serialized, Decimal-safe rollback, `inTransaction` flag. */
 class P7Fake extends FakePrisma {
-  booking: Model;
+  override booking: Model;
   bookingAddon: Model;
   payment: Model;
   inTransaction = false;

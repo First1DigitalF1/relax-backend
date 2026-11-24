@@ -24,7 +24,7 @@ function cmp(a: any, b: any): number {
 export class FakePrisma {
   tables: Tables = {
     user: [], staff: [], staffService: [], staffWeeklyShift: [], staffScheduleException: [], staffTimeOff: [],
-    holiday: [], notification: [], auditLog: [], branch: [], service: [],
+    holiday: [], notification: [], auditLog: [], branch: [], service: [], booking: [],
   };
 
   /** Relation resolvers used by where-filters and includes. */
@@ -156,6 +156,8 @@ export class FakePrisma {
 
   user = this.model('user', 'usr');
   staff = this.model('staff', 'stf');
+  /** Staff schedule writes check active future bookings (Batch 3c); booking tests replace this with their own model. */
+  booking = this.model('booking', 'bk');
   staffService = this.model('staffService', 'ss');
   staffWeeklyShift = this.model('staffWeeklyShift', 'shift');
   staffScheduleException = this.model('staffScheduleException', 'exc');

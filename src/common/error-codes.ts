@@ -39,6 +39,8 @@ export const ErrorCode = {
   AUTH_PASSWORD_REUSED: 'AUTH_PASSWORD_REUSED',
   // W2: staff
   STAFF_NOT_FOUND: 'STAFF_NOT_FOUND',
+  /** Batch 3c: the change would leave active future bookings uncovered; reassign or cancel them first. */
+  STAFF_BOOKING_CONFLICT: 'STAFF_BOOKING_CONFLICT',
   STAFF_INACTIVE: 'STAFF_INACTIVE',
   STAFF_PROFILE_NOT_FOUND: 'STAFF_PROFILE_NOT_FOUND',
   STAFF_ACCOUNT_ALREADY_LINKED: 'STAFF_ACCOUNT_ALREADY_LINKED',

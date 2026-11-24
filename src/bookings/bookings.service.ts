@@ -98,6 +98,10 @@ export class BookingsService {
       }
       for (const staffId of candidates) {
         await tx.$queryRaw`SELECT id FROM staff WHERE id = ${staffId} FOR UPDATE`;
+        // Batch 3c: re-check the staff member's availability under the lock. Time-off, exceptions, weekly shifts and
+        // deactivation are written under the same staff lock, so a change committed after the pre-check is seen here,
+        // and a later one waits for this booking (and then refuses to strand it).
+        if (!(await this.availability.staffAvailableAt(query, now)).includes(staffId)) continue;
         const taken = await tx.booking.findMany({
           where: { staffId, date: toDbDate(dto.date), status: { in: [...ACTIVE_BOOKING_STATUSES] } },
           select: { startTime: true, endTime: true },

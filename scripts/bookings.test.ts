@@ -19,7 +19,9 @@ import { appValidationPipe } from '../src/common/validation.js';
 import { Prisma } from '../src/generated/prisma/client.js';
 import { CustomerNotifier } from '../src/notifications/customer-notifier.service.js';
 import { NotificationsService } from '../src/notifications/notifications.service.js';
+import { StaffScheduleService } from '../src/staff/staff-schedule.service.js';
 import { weekdayOf } from '../src/staff/staff-rules.js';
+import { StaffService } from '../src/staff/staff.service.js';
 import { FakePrisma } from './support/fake-prisma.js';
 
 let passed = 0;
@@ -42,7 +44,7 @@ type Model = FakePrisma['user'];
  * same staff row lock) and roll back with Decimal values intact. Lock statements are recorded.
  */
 class P4Fake extends FakePrisma {
-  booking: Model;
+  override booking: Model;
   bookingAddon: Model;
   branchHours: Model;
   payment: Model; // cancellation rejects pending payments (Batch 3a)
@@ -246,6 +248,113 @@ await check('concurrency: parallel requests of one customer cannot exceed the ca
   assert.equal(same.filter((r) => r.status === 'fulfilled').length, 1, 'two staff free, still only one booking');
   assert.deepEqual(same.filter((r) => r.status === 'rejected').map(code), ['BOOKING_CUSTOMER_OVERLAP']);
   assert.equal(overlap.db.tables.booking!.length, 1);
+});
+
+// ───────────── Batch 3c: staff schedule changes vs active bookings ─────────────
+
+/** One staff member (st-a, shifts 10:00-14:00 on DATE's weekday) with alice's booking 10:00-11:00 on DATE. */
+async function scheduleWorld(withBooking = true) {
+  const w = world(['st-a']);
+  // Full staff row fields read by StaffService.deactivate's admin response.
+  Object.assign(w.db.tables.staff![0]!, { nameAr: 'أخصائية', commissionRate: new Prisma.Decimal(30), createdAt: NOW, updatedAt: NOW, deactivatedAt: null });
+  const audit = new AuditService(w.db as never);
+  const notifications = new NotificationsService(w.db as never);
+  const staff = new StaffService(w.db as never, audit, notifications);
+  const schedules = new StaffScheduleService(w.db as never, audit, notifications, staff);
+  const booking = withBooking ? await w.service.create(alice, req(), NOW) : null;
+  return { ...w, staff, schedules, booking };
+}
+const NEXT_DAY = '2026-12-02';
+const conflictIds = async (p: Promise<unknown>) => {
+  try { await p; } catch (e) {
+    const err = (e as { getStatus(): number; getResponse(): { error: { code: string; details: { bookings: { id: string }[] } } } });
+    assert.equal(err.getStatus(), 409);
+    assert.equal(err.getResponse().error.code, 'STAFF_BOOKING_CONFLICT');
+    return err.getResponse().error.details.bookings.map((b) => b.id);
+  }
+  assert.fail('expected 409 STAFF_BOOKING_CONFLICT');
+};
+
+await check('time-off: leave or blocked time over an active booking -> 409 STAFF_BOOKING_CONFLICT; touching or other days are fine', async () => {
+  const w = await scheduleWorld();
+  assert.deepEqual(await conflictIds(w.schedules.createTimeOff(admin, 'st-a', { kind: 'LEAVE', startDate: DATE, endDate: DATE } as never)), [w.booking!.id]);
+  await conflictIds(w.schedules.createTimeOff(admin, 'st-a', { kind: 'BLOCKED', startDate: DATE, endDate: DATE, startTime: '10:30', endTime: '12:00' } as never));
+  assert.equal(w.db.tables.staffTimeOff!.length, 0, 'nothing written');
+  assert.ok((await w.schedules.createTimeOff(admin, 'st-a', { kind: 'BLOCKED', startDate: DATE, endDate: DATE, startTime: '11:00', endTime: '12:00' } as never)).id, 'touching block allowed');
+  assert.ok((await w.schedules.createTimeOff(admin, 'st-a', { kind: 'LEAVE', startDate: NEXT_DAY, endDate: NEXT_DAY } as never)).id, 'other day allowed');
+});
+
+await check('exceptions: a day off or custom hours that exclude the booking -> 409; hours that still cover it are fine', async () => {
+  const w = await scheduleWorld();
+  await conflictIds(w.schedules.createException(admin, 'st-a', { date: DATE, dayOff: true } as never));
+  await conflictIds(w.schedules.createException(admin, 'st-a', { date: DATE, dayOff: false, startTime: '10:30', endTime: '14:00' } as never));
+  assert.equal(w.db.tables.staffScheduleException!.length, 0);
+  assert.ok((await w.schedules.createException(admin, 'st-a', { date: DATE, dayOff: false, startTime: '09:00', endTime: '12:00' } as never)).id);
+});
+
+await check('weekly schedule: removing the hours of a booked day -> 409; a schedule that still covers it, or an exception day, is fine', async () => {
+  const w = await scheduleWorld();
+  const day = weekdayOf(DATE);
+  await conflictIds(w.schedules.setWeekly(admin, 'st-a', { shifts: [{ weekday: (day + 1) % 7, startTime: '10:00', endTime: '14:00' }] } as never));
+  await conflictIds(w.schedules.setWeekly(admin, 'st-a', { shifts: [{ weekday: day, startTime: '10:30', endTime: '14:00' }] } as never));
+  assert.ok(await w.schedules.setWeekly(admin, 'st-a', { shifts: [{ weekday: day, startTime: '09:00', endTime: '11:00' }] } as never));
+  await w.schedules.createException(admin, 'st-a', { date: DATE, dayOff: false, startTime: '09:00', endTime: '12:00' } as never);
+  assert.ok(await w.schedules.setWeekly(admin, 'st-a', { shifts: [] } as never), 'the exception now governs DATE');
+});
+
+await check('deactivation with active future bookings -> 409; allowed once the booking is cancelled (cancelled bookings never block)', async () => {
+  const w = await scheduleWorld();
+  await conflictIds(w.staff.deactivate(admin, 'st-a'));
+  assert.equal(w.db.tables.staff!.find((s) => s.id === 'st-a')!.active, true);
+  await w.service.cancelOwn(alice, w.booking!.id, undefined, NOW);
+  assert.equal((await w.staff.deactivate(admin, 'st-a')).active, false);
+  const x = await scheduleWorld();
+  await x.service.cancelOwn(alice, x.booking!.id, undefined, NOW);
+  assert.ok((await x.schedules.createTimeOff(admin, 'st-a', { kind: 'LEAVE', startDate: DATE, endDate: DATE } as never)).id);
+});
+
+await check('race: time-off committed after the availability pre-check is caught inside the booking transaction', async () => {
+  const w = await scheduleWorld(false);
+  const original = w.availability.staffAvailableAt.bind(w.availability);
+  let calls = 0;
+  w.availability.staffAvailableAt = async (...args: Parameters<typeof original>) => {
+    const result = await original(...args);
+    // Right after the pre-check (outside the transaction), another admin commits leave for the staff member.
+    if (++calls === 1) w.db.tables.staffTimeOff!.push({ id: 'to-race', staffId: 'st-a', kind: 'LEAVE', startDate: new Date(`${DATE}T00:00:00Z`), endDate: new Date(`${DATE}T00:00:00Z`), startTime: null, endTime: null, cancelledAt: null });
+    return result;
+  };
+  await rejects(w.service.create(alice, req(), NOW), 'BOOKING_SLOT_UNAVAILABLE', 409);
+  assert.equal(w.db.tables.booking!.length, 0, 'no booking inside the new leave');
+  assert.ok(calls >= 2, 'availability re-checked under the staff lock');
+});
+
+await check('exception cancellation: refused when the weekly schedule would not cover a booking; allowed when it does', async () => {
+  const day = weekdayOf(DATE);
+  // Conflict: the exception (09:00-12:00) is what covers the 10:00 booking; the weekly shift is only 12:00-14:00.
+  const w = await scheduleWorld(false);
+  const exc = await w.schedules.createException(admin, 'st-a', { date: DATE, dayOff: false, startTime: '09:00', endTime: '12:00' } as never);
+  await w.schedules.setWeekly(admin, 'st-a', { shifts: [{ weekday: day, startTime: '12:00', endTime: '14:00' }] } as never);
+  const booking = await w.service.create(alice, req(), NOW);
+  assert.deepEqual(await conflictIds(w.schedules.cancelException(admin, 'st-a', exc.id)), [booking.id]);
+  assert.equal(w.db.tables.staffScheduleException!.find((e) => e.id === exc.id)!.cancelledAt, null, 'exception stays active');
+  // Once the booking is cancelled, the exception can be cancelled.
+  await w.service.cancelOwn(alice, booking.id, undefined, NOW);
+  assert.ok((await w.schedules.cancelException(admin, 'st-a', exc.id)).cancelled);
+  // No conflict: the weekly shift (10:00-14:00) still covers the booking after the exception is cancelled.
+  const x = await scheduleWorld(false);
+  const ok = await x.schedules.createException(admin, 'st-a', { date: DATE, dayOff: false, startTime: '09:00', endTime: '12:00' } as never);
+  await x.service.create(alice, req(), NOW);
+  assert.ok((await x.schedules.cancelException(admin, 'st-a', ok.id)).cancelled);
+});
+
+await check('concurrency: a booking and a leave for the same staff and time never both commit', async () => {
+  const w = await scheduleWorld(false);
+  const [leave, booking] = await Promise.allSettled([
+    w.schedules.createTimeOff(admin, 'st-a', { kind: 'LEAVE', startDate: DATE, endDate: DATE } as never),
+    w.service.create(alice, req(), NOW),
+  ]);
+  assert.equal([leave, booking].filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(w.db.tables.booking!.length + w.db.tables.staffTimeOff!.length, 1);
 });
 
 // ───────────── Customer isolation and views ─────────────
