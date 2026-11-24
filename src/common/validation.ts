@@ -6,6 +6,24 @@ import { ErrorCode } from './error-codes.js';
 /** Trims strings before validation, so "   " fails @MinLength(1). */
 export const Trim = () => Transform(({ value }) => (typeof value === 'string' ? value.trim() : value));
 
+/**
+ * Invisible Unicode format characters (category Cf: bidi embeddings/marks such as U+202A, U+202C, U+200F, zero-width
+ * characters, BOM). They are easily copied along with an address from right-to-left text and made a stored email
+ * undeliverable (Resend rejects non-ASCII recipients).
+ */
+const FORMAT_CHARACTERS = /\p{Cf}/gu;
+
+/** Email input normalization: strip invisible format characters, trim, lowercase. Non-strings pass through. */
+export function normalizeEmailValue(value: unknown): unknown {
+  return typeof value === 'string' ? value.replace(FORMAT_CHARACTERS, '').trim().toLowerCase() : value;
+}
+
+/** Applies normalizeEmailValue before validation. Use on every email input. */
+export const NormalizeEmail = () => Transform(({ value }) => normalizeEmailValue(value));
+
+/** Stored addresses must be printable ASCII (what the mail provider accepts). Use with @Matches on new addresses. */
+export const ASCII_EMAIL = /^[\x21-\x7E]+$/;
+
 export interface FieldError {
   /** Dotted path, e.g. "phone" or "neighborhoods.0.nameAr". */
   field: string;

@@ -19,9 +19,8 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, PASSWORD_PATTERN } from '../../auth/password-policy.js';
-import { Trim } from '../../common/validation.js';
+import { ASCII_EMAIL, NormalizeEmail, Trim } from '../../common/validation.js';
 
-const lowerTrim = () => Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value));
 const TIME = /^(([01]\d|2[0-3]):[0-5]\d|24:00)$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const PHONE = /^\+?\d{7,15}$/;
@@ -33,7 +32,7 @@ export class CreateStaffDto {
   @ApiPropertyOptional({ type: String, nullable: true }) @IsOptional() @IsString() @MaxLength(120) nameEn?: string | null;
   @ApiPropertyOptional({ type: String, nullable: true, example: '+966551112233' })
   @IsOptional() @Trim() @Matches(PHONE) phone?: string | null;
-  @ApiPropertyOptional({ type: String, nullable: true }) @IsOptional() @lowerTrim() @IsEmail() @MaxLength(254) email?: string | null;
+  @ApiPropertyOptional({ type: String, nullable: true }) @IsOptional() @NormalizeEmail() @IsEmail() @Matches(ASCII_EMAIL) @MaxLength(254) email?: string | null;
   @ApiPropertyOptional({ type: String, nullable: true }) @IsOptional() @IsString() @MaxLength(200) specialtyAr?: string | null;
   @ApiPropertyOptional({ type: String, nullable: true }) @IsOptional() @IsString() @MaxLength(1000) bioAr?: string | null;
   @ApiPropertyOptional({ type: String, nullable: true, description: 'One branch per staff member; null = not assigned' })
@@ -60,7 +59,7 @@ export class StaffListQueryDto {
 // ───────────── Account ─────────────
 
 export class CreateStaffAccountDto {
-  @ApiProperty({ example: 'mariam.saleh@relax.sa' }) @lowerTrim() @IsEmail() @MaxLength(254) email!: string;
+  @ApiProperty({ example: 'mariam.saleh@relax.sa' }) @NormalizeEmail() @IsEmail() @Matches(ASCII_EMAIL) @MaxLength(254) email!: string;
   @ApiProperty({ description: `Temporary password, ${PASSWORD_MIN_LENGTH}+ chars with a letter and a digit; must be changed at first login` })
   @IsString() @MinLength(PASSWORD_MIN_LENGTH) @MaxLength(PASSWORD_MAX_LENGTH) @Matches(PASSWORD_PATTERN) temporaryPassword!: string;
 }

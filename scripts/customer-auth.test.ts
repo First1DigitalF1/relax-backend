@@ -21,7 +21,9 @@ import {
   hashToken,
 } from '../src/auth/customer-auth.service.js';
 import { EmailOnlyDto, RegisterCustomerDto, ResetPasswordDto, TokenDto } from '../src/auth/dto/customer-auth.dto.js';
-import { appValidationPipe } from '../src/common/validation.js';
+import { LoginDto } from '../src/auth/dto/login.dto.js';
+import { appValidationPipe, normalizeEmailValue } from '../src/common/validation.js';
+import { CreateStaffAccountDto, CreateStaffDto } from '../src/staff/dto/staff.dto.js';
 import { UnconfiguredMailProvider, type AccountEmail, type MailProvider } from '../src/mail/mail.provider.js';
 import { FakePrisma } from './support/fake-prisma.js';
 
@@ -361,6 +363,29 @@ await check('request validation: weak password, bad email, unknown fields and ma
   await bad({ token: `${'A'.repeat(42)}!` }, TokenDto);
   await good({ token: 'A'.repeat(43) }, TokenDto);
   await bad({ token: 'A'.repeat(43), newPassword: 'nodigitshere' }, ResetPasswordDto);
+});
+
+await check('email normalization: invisible format characters (bidi marks, zero-width, BOM) are stripped on every email input', async () => {
+  const body = (metatype: unknown) => ({ type: 'body' as const, metatype: metatype as never });
+  const run = (value: unknown, t: unknown) => appValidationPipe.transform(value, body(t)) as Promise<{ email: string }>;
+  const bad = (value: unknown, t: unknown) => assert.rejects(Promise.resolve().then(() => appValidationPipe.transform(value, body(t))));
+  const CLEAN = 'mohamedsaber5168ali@gmail.com';
+  // The exact production case (U+202A … U+202C U+200F), plus zero-width space/joiner and BOM, with surrounding spaces.
+  const dirty = ['‪mohamedsaber5168ali@gmail.com‬‏', ' ​mohamed‍saber5168ali@gmail.com﻿ ', '‎MohamedSaber5168ali@Gmail.COM'];
+  for (const email of dirty) {
+    assert.equal((await run({ name: 'علي', email, password: PASSWORD }, RegisterCustomerDto)).email, CLEAN, JSON.stringify(email));
+    assert.equal((await run({ email }, EmailOnlyDto)).email, CLEAN);
+    assert.equal((await run({ email, password: 'x' }, LoginDto)).email, CLEAN);
+    assert.equal((await run({ email, temporaryPassword: PASSWORD }, CreateStaffAccountDto)).email, CLEAN);
+    assert.equal((await run({ nameAr: 'أخصائية', email }, CreateStaffDto)).email, CLEAN);
+  }
+  // Valid ASCII addresses are preserved (only trimmed / lowercased as before).
+  assert.equal((await run({ name: 'علي', email: ' Sara.O+tag@Example.co ', password: PASSWORD }, RegisterCustomerDto)).email, 'sara.o+tag@example.co');
+  assert.equal(normalizeEmailValue(123), 123);
+  // Remaining non-ASCII (not an invisible format character) is rejected for addresses that get stored or emailed.
+  await bad({ name: 'علي', email: 'سارة@example.com', password: PASSWORD }, RegisterCustomerDto);
+  await bad({ email: 'sára@example.com' }, EmailOnlyDto);
+  await bad({ email: 'مريم@example.com', temporaryPassword: PASSWORD }, CreateStaffAccountDto);
 });
 
 await check('routes: all customer auth routes are public and rate limited per IP + email; no route returns a token', () => {

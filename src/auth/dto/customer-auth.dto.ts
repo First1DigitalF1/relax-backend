@@ -1,10 +1,8 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
 import { IsEmail, IsString, Matches, MaxLength, MinLength } from 'class-validator';
-import { Trim } from '../../common/validation.js';
+import { ASCII_EMAIL, NormalizeEmail, Trim } from '../../common/validation.js';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, PASSWORD_PATTERN } from '../password-policy.js';
 
-const normalizeEmail = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim().toLowerCase() : value);
 const PASSWORD_DESCRIPTION = `${PASSWORD_MIN_LENGTH}-${PASSWORD_MAX_LENGTH} characters, at least one letter and one digit`;
 
 export class RegisterCustomerDto {
@@ -16,8 +14,9 @@ export class RegisterCustomerDto {
   name!: string;
 
   @ApiProperty({ example: 'sara@example.com' })
-  @Transform(normalizeEmail)
+  @NormalizeEmail()
   @IsEmail()
+  @Matches(ASCII_EMAIL)
   @MaxLength(254)
   email!: string;
 
@@ -31,8 +30,9 @@ export class RegisterCustomerDto {
 
 export class EmailOnlyDto {
   @ApiProperty({ example: 'sara@example.com' })
-  @Transform(normalizeEmail)
+  @NormalizeEmail()
   @IsEmail()
+  @Matches(ASCII_EMAIL)
   @MaxLength(254)
   email!: string;
 }
