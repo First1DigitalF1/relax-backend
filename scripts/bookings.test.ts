@@ -13,7 +13,7 @@ import { AvailabilityService } from '../src/availability/availability.service.js
 import { checkAdminTransition, customerCancellationFeePercent } from '../src/bookings/booking-rules.js';
 import { PrismaBookingsBusySource } from '../src/bookings/bookings-busy.source.js';
 import { BookingsController, MyBookingsController, StaffBookingsController } from '../src/bookings/bookings.controller.js';
-import { BookingsService, VAT_RATE } from '../src/bookings/bookings.service.js';
+import { BookingsService, MAX_ACTIVE_BOOKINGS_PER_CUSTOMER, VAT_RATE } from '../src/bookings/bookings.service.js';
 import { CreateBookingDto, UpdateStaffBookingStatusDto } from '../src/bookings/dto/booking.dto.js';
 import { appValidationPipe } from '../src/common/validation.js';
 import { Prisma } from '../src/generated/prisma/client.js';
@@ -191,7 +191,9 @@ await check('concurrent requests for the same slot: one staff -> exactly one suc
     assert.equal((r as PromiseRejectedResult).reason.getResponse().error.code, 'BOOKING_SLOT_UNAVAILABLE');
   }
   assert.equal(one.db.tables.booking!.length, 1);
-  assert.ok(one.db.locks.length >= 3 && one.db.locks.every((id) => id === 'st-a'), 'staff row locked inside every transaction');
+  const staffLocks = one.db.locks.filter((id) => id.startsWith('st-'));
+  assert.ok(staffLocks.length >= 3 && staffLocks.every((id) => id === 'st-a'), 'staff row locked inside every transaction');
+  assert.ok(one.db.locks.filter((id) => id.startsWith('cust-')).length === 3, 'customer row locked inside every transaction (Batch 3b)');
 
   const two = world(['st-a', 'st-b']);
   const both = await Promise.all([two.service.create(alice, req(), NOW), two.service.create(bob, req(), NOW)]);
@@ -206,6 +208,44 @@ await check('the in-transaction re-check is authoritative even when the availabi
   await rejects(stale.create(bob, req({ startTime: '10:30' }), NOW), 'BOOKING_SLOT_UNAVAILABLE', 409);
   assert.equal(db.tables.booking!.length, 1);
   assert.equal(db.tables.auditLog!.filter((a) => a.action === 'BOOKING_CREATED').length, 1, 'rolled back completely');
+});
+
+// ───────────── Batch 3b: per-customer limits ─────────────
+
+const code = (r: PromiseSettledResult<unknown>) => (r as PromiseRejectedResult).reason?.getResponse?.().error.code;
+
+await check('customer overlap: a second active booking overlapping the first is refused even with another staff free; touching is fine', async () => {
+  const { db, service } = world(['st-a', 'st-b']);
+  const first = await service.create(alice, req(), NOW); // 10:00-11:00 on st-a
+  await rejects(service.create(alice, req({ startTime: '10:30' }), NOW), 'BOOKING_CUSTOMER_OVERLAP', 409); // st-b is free
+  assert.equal(db.tables.booking!.length, 1, 'nothing written');
+  assert.ok((await service.create(alice, req({ startTime: '11:00' }), NOW)).id, 'adjacent booking allowed');
+  assert.ok((await service.create(bob, req({ startTime: '10:30' }), NOW)).id, 'other customers unaffected');
+  await service.cancelOwn(alice, first.id, undefined, NOW);
+  assert.ok((await service.create(alice, req({ startTime: '10:00' }), NOW)).id, 'cancelled bookings no longer count');
+});
+
+await check(`booking cap: at most ${MAX_ACTIVE_BOOKINGS_PER_CUSTOMER} active upcoming bookings (PENDING + CONFIRMED) per customer`, async () => {
+  const { service } = world(['st-a', 'st-b']);
+  const made = [];
+  for (const t of ['10:00', '11:00', '12:00']) made.push(await service.create(alice, req({ startTime: t }), NOW));
+  await service.updateStatus(admin, made[0]!.id, 'CONFIRMED', undefined, NOW); // confirmed bookings still count
+  await rejects(service.create(alice, req({ startTime: '13:00' }), NOW), 'BOOKING_LIMIT_REACHED', 409);
+  assert.ok((await service.create(bob, req({ startTime: '13:00' }), NOW)).id, 'cap is per customer');
+  await service.cancelOwn(alice, made[1]!.id, undefined, NOW);
+  assert.ok((await service.create(alice, req({ startTime: '13:00' }), NOW)).id, 'a cancellation frees a place');
+});
+
+await check('concurrency: parallel requests of one customer cannot exceed the cap or create overlapping bookings', async () => {
+  const capped = world(['st-a', 'st-b']);
+  const many = await Promise.allSettled(['10:00', '11:00', '12:00', '13:00'].map((t) => capped.service.create(alice, req({ startTime: t }), NOW)));
+  assert.equal(many.filter((r) => r.status === 'fulfilled').length, MAX_ACTIVE_BOOKINGS_PER_CUSTOMER);
+  assert.deepEqual(many.filter((r) => r.status === 'rejected').map(code), ['BOOKING_LIMIT_REACHED']);
+  const overlap = world(['st-a', 'st-b']);
+  const same = await Promise.allSettled([overlap.service.create(alice, req(), NOW), overlap.service.create(alice, req({ startTime: '10:30' }), NOW)]);
+  assert.equal(same.filter((r) => r.status === 'fulfilled').length, 1, 'two staff free, still only one booking');
+  assert.deepEqual(same.filter((r) => r.status === 'rejected').map(code), ['BOOKING_CUSTOMER_OVERLAP']);
+  assert.equal(overlap.db.tables.booking!.length, 1);
 });
 
 // ───────────── Customer isolation and views ─────────────

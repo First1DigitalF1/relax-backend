@@ -57,6 +57,10 @@ export const ErrorCode = {
   BOOKING_CANNOT_CANCEL: 'BOOKING_CANNOT_CANCEL',
   // P5: manual payments
   BOOKING_NOT_PAYABLE: 'BOOKING_NOT_PAYABLE',
+  /** Batch 3b: the customer already has an active booking overlapping the requested time. */
+  BOOKING_CUSTOMER_OVERLAP: 'BOOKING_CUSTOMER_OVERLAP',
+  /** Batch 3b: the customer already holds the maximum number of active upcoming bookings. */
+  BOOKING_LIMIT_REACHED: 'BOOKING_LIMIT_REACHED',
   PAYMENT_NOT_FOUND: 'PAYMENT_NOT_FOUND',
   PAYMENT_INVALID_TRANSITION: 'PAYMENT_INVALID_TRANSITION',
   PAYMENT_PENDING_EXISTS: 'PAYMENT_PENDING_EXISTS',

@@ -147,10 +147,10 @@ await check('unverified customer: in-app notification only, no email', async () 
 await check('failed booking (slot taken inside the transaction): no notification and no email', async () => {
   const w = world();
   await w.bookings.create(alice, req(), NOW);
-  await w.bookings.create(alice, req(), NOW); // second staff member
+  await w.bookings.create(bob, req(), NOW); // second staff member (one customer cannot hold overlapping bookings)
   w.mail.sent = [];
   const before = notes(w).length;
-  await rejects(w.bookings.create(bob, req({ startTime: '10:30' }), NOW), 'BOOKING_SLOT_UNAVAILABLE');
+  await rejects(w.bookings.create({ id: 'cust-carol', role: 'CLIENT' }, req({ startTime: '10:30' }), NOW), 'BOOKING_SLOT_UNAVAILABLE');
   assert.equal(notes(w).length, before);
   assert.equal(w.mail.sent.length, 0);
 });

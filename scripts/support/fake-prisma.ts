@@ -170,6 +170,7 @@ export class FakePrisma {
   async $queryRaw(strings: TemplateStringsArray, ...values: unknown[]) {
     const sql = strings.join('?');
     if (/FROM staff WHERE id = \?/.test(sql)) return this.tables.staff!.some((s) => s.id === values[0]) ? [{ id: values[0] }] : [];
+    if (/FROM users WHERE id = \?/.test(sql)) return this.tables.user!.some((u) => u.id === values[0]) ? [{ id: values[0] }] : [];
     throw new Error(`unexpected $queryRaw: ${sql}`);
   }
   async $executeRaw() {

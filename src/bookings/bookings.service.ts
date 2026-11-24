@@ -27,6 +27,12 @@ export const VAT_RATE = 0.15;
 
 type Db = Prisma.TransactionClient | PrismaService;
 
+/**
+ * Batch 3b: a customer may hold at most this many active (PENDING or CONFIRMED) upcoming bookings, and never two
+ * active bookings that overlap in time (even with different staff). Checked under a lock on the customer's row.
+ */
+export const MAX_ACTIVE_BOOKINGS_PER_CUSTOMER = 3;
+
 /** Rejection reason recorded on pending payment requests when their booking is cancelled. */
 export const BOOKING_CANCELLED_PAYMENT_REASON = 'تم إلغاء الحجز';
 type BookingRow = Booking & { addons: BookingAddon[] };
@@ -73,7 +79,23 @@ export class BookingsService {
     if (!priced.ok) throw new AppException(ErrorCode.INTERNAL_ERROR, HttpStatus.INTERNAL_SERVER_ERROR);
     const p = priced.breakdown;
 
+    const startsAt = new Date(toInstant(dto.date, start));
+    const endsAt = new Date(toInstant(dto.date, end));
+
     const booking = await this.prisma.$transaction(async (tx) => {
+      // Batch 3b: per-customer limits. The customer row is locked first (before any staff row, always in this
+      // order), so concurrent requests of the same customer are checked one after the other.
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${customer.id} FOR UPDATE`;
+      const own = await tx.booking.findMany({
+        where: { customerId: customer.id, status: { in: [...ACTIVE_BOOKING_STATUSES] }, endsAt: { gte: now } },
+        select: { startsAt: true, endsAt: true },
+      });
+      if (own.some((b) => b.startsAt.getTime() < endsAt.getTime() && startsAt.getTime() < b.endsAt.getTime())) {
+        throw new AppException(ErrorCode.BOOKING_CUSTOMER_OVERLAP, HttpStatus.CONFLICT);
+      }
+      if (own.filter((b) => b.startsAt.getTime() > now.getTime()).length >= MAX_ACTIVE_BOOKINGS_PER_CUSTOMER) {
+        throw new AppException(ErrorCode.BOOKING_LIMIT_REACHED, HttpStatus.CONFLICT, { max: MAX_ACTIVE_BOOKINGS_PER_CUSTOMER });
+      }
       for (const staffId of candidates) {
         await tx.$queryRaw`SELECT id FROM staff WHERE id = ${staffId} FOR UPDATE`;
         const taken = await tx.booking.findMany({
@@ -90,8 +112,8 @@ export class BookingsService {
             date: toDbDate(dto.date),
             startTime: dto.startTime,
             endTime,
-            startsAt: new Date(toInstant(dto.date, start)),
-            endsAt: new Date(toInstant(dto.date, end)),
+            startsAt,
+            endsAt,
             durationMinutes,
             status: 'PENDING', // manual payment: confirmed by an admin (AGENTS.md)
             paidAmount: new Prisma.Decimal(0),
