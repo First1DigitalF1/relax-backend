@@ -18,6 +18,7 @@ import { StaffModule } from './staff/staff.module.js';
 import { AvailabilityModule } from './availability/availability.module.js';
 import { BookingsModule } from './bookings/bookings.module.js';
 import { PaymentsModule } from './payments/payments.module.js';
+import { ReviewsModule } from './reviews/reviews.module.js';
 import { CustomerNotificationsModule } from './notifications/customer-notifications.module.js';
 import { HealthModule } from './health/health.module.js';
 import { CustomersModule } from './customers/customers.module.js';
@@ -45,6 +46,7 @@ import { GiftCardsModule } from './gift-cards/gift-cards.module.js';
     AvailabilityModule,
     BookingsModule,
     PaymentsModule,
+    ReviewsModule,
     CustomerNotificationsModule,
     HealthModule,
     CustomersModule,

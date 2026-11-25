@@ -50,6 +50,7 @@ model User {
   loyaltyTransactions LoyaltyTransaction[]
   walletTransactions  WalletTransaction[]
   redeemedGiftCards   GiftCard[]
+  customerReviews     Review[]             @relation("CustomerReviews")
 
   @@map("users")
 }
@@ -185,6 +186,7 @@ model Service {
   packageItems ServicePackageItem[]
   staffLinks   StaffService[]
   bookings     Booking[]
+  reviews      Review[]
 
   @@index([categoryId])
   @@map("services")
@@ -510,6 +512,7 @@ model Booking {
   payments            Payment[]
   couponRedemption    CouponRedemption?
   loyaltyTransactions LoyaltyTransaction[]
+  review              Review?
 
   @@index([staffId, date])
   @@index([customerId, createdAt])
@@ -782,4 +785,38 @@ model GiftCard {
   @@index([active, redeemedAt])
   @@index([createdAt])
   @@map("gift_cards")
+}
+
+/// W2-F2: review status. Customers create PENDING reviews; an admin publishes or hides them.
+enum ReviewStatus {
+  PENDING
+  PUBLISHED
+  HIDDEN
+}
+
+/// W2-F2: one service review per booking (COMPLETED and PAID bookings only). Service-only rating (no staff rating).
+/// Service.rating / Service.reviewsCount are recomputed from PUBLISHED reviews whenever a review's status changes.
+model Review {
+  id                String       @id @default(cuid())
+  bookingId         String       @unique @map("booking_id")
+  customerId        String       @map("customer_id")
+  serviceId         String       @map("service_id")
+  /// 1..5, enforced by the CHECK constraint reviews_rating_range (migration) and the DTO.
+  rating            Int
+  /// Optional, at most 1000 characters (application-level).
+  comment           String?
+  status            ReviewStatus @default(PENDING)
+  moderatedAt       DateTime?    @map("moderated_at") @db.Timestamptz(3)
+  moderatedByUserId String?      @map("moderated_by_user_id")
+  createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  booking  Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  customer User    @relation("CustomerReviews", fields: [customerId], references: [id], onDelete: Restrict)
+  service  Service @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+
+  @@index([serviceId, status])
+  @@index([status, createdAt])
+  @@index([customerId, createdAt])
+  @@map("reviews")
 }
