@@ -20,6 +20,12 @@ import { BookingsModule } from './bookings/bookings.module.js';
 import { PaymentsModule } from './payments/payments.module.js';
 import { CustomerNotificationsModule } from './notifications/customer-notifications.module.js';
 import { HealthModule } from './health/health.module.js';
+import { CustomersModule } from './customers/customers.module.js';
+import { CouponsModule } from './coupons/coupons.module.js';
+import { AutomaticDiscountsModule } from './automatic-discounts/automatic-discounts.module.js';
+import { LoyaltyModule } from './loyalty/loyalty.module.js';
+import { WalletModule } from './wallet/wallet.module.js';
+import { GiftCardsModule } from './gift-cards/gift-cards.module.js';
 
 @Module({
   imports: [
@@ -41,6 +47,12 @@ import { HealthModule } from './health/health.module.js';
     PaymentsModule,
     CustomerNotificationsModule,
     HealthModule,
+    CustomersModule,
+    CouponsModule,
+    AutomaticDiscountsModule,
+    LoyaltyModule,
+    WalletModule,
+    GiftCardsModule,
   ],
   providers: [
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
