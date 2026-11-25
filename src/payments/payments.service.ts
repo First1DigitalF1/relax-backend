@@ -25,6 +25,7 @@ import {
   DEFAULT_POINT_VALUE_SAR,
   LOYALTY_SETTINGS_ID,
 } from '../loyalty/loyalty-earning.js';
+import { earnCommissionIfEligible } from '../commissions/commission-earning.js';
 import { lockCustomer, pointsBalance, pointsToSar, walletBalance } from '../wallet/ledgers.js';
 
 type Tx = Prisma.TransactionClient;
@@ -155,6 +156,7 @@ export class PaymentsService {
       await this.applyConfirmedPayments(tx, booking);
       // F5: the booking may now be PAID (and already COMPLETED).
       await creditLoyaltyIfEarned(tx, this.audit, booking.id, customer.id);
+      await earnCommissionIfEligible(tx, this.audit, booking.id, customer.id); // W2-F3
       const ev = paymentEvent('PAYMENT_CONFIRMED', created, booking);
       await this.notifier?.record(tx, ev);
       return { payment: created, event: ev };
@@ -238,6 +240,7 @@ export class PaymentsService {
       });
       // F5: points when this confirmation made the booking PAID and it is already COMPLETED.
       await creditLoyaltyIfEarned(tx, this.audit, booking.id, actor.id);
+      await earnCommissionIfEligible(tx, this.audit, booking.id, actor.id); // W2-F3
       const ev = paymentEvent('PAYMENT_CONFIRMED', payment, booking);
       await this.notifier?.record(tx, ev);
       return ev;

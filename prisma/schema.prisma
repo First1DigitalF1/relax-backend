@@ -51,6 +51,7 @@ model User {
   walletTransactions  WalletTransaction[]
   redeemedGiftCards   GiftCard[]
   customerReviews     Review[]             @relation("CustomerReviews")
+  paidCommissions     Commission[]         @relation("CommissionPaidBy")
 
   @@map("users")
 }
@@ -311,6 +312,7 @@ model Staff {
   scheduleExceptions StaffScheduleException[]
   timeOff            StaffTimeOff[]
   bookings           Booking[]
+  commissions        Commission[]
 
   @@index([branchId, active])
   @@map("staff")
@@ -513,6 +515,7 @@ model Booking {
   couponRedemption    CouponRedemption?
   loyaltyTransactions LoyaltyTransaction[]
   review              Review?
+  commission          Commission?
 
   @@index([staffId, date])
   @@index([customerId, createdAt])
@@ -819,4 +822,41 @@ model Review {
   @@index([status, createdAt])
   @@index([customerId, createdAt])
   @@map("reviews")
+}
+
+/// W2-F3: commission payout status. EARNED when the booking becomes COMPLETED and PAID; PAID once an admin pays it.
+enum CommissionStatus {
+  EARNED
+  PAID
+}
+
+/// W2-F3: one staff commission per booking, earned once the booking is BOTH COMPLETED and PAID (no backfill).
+/// Snapshot values: basis = (totalPayable - deliveryFee) / (1 + vatRate), i.e. services + add-ons after discount, excluding VAT and delivery; rate = the staff
+/// member's commissionRate at earning time, amount = round(basis x rate / 100, 2). The row also carries the payout
+/// (status, paidAt, paidByUserId); there is no separate payout table.
+model Commission {
+  id           String           @id @default(cuid())
+  staffId      String           @map("staff_id")
+  bookingId    String           @unique @map("booking_id")
+  /// SAR, >= 0 (CHECK commissions_amount_non_negative).
+  amount       Decimal          @db.Decimal(12, 2)
+  /// Percent 0..100 (CHECK commissions_rate_range).
+  rate         Decimal          @db.Decimal(5, 2)
+  /// SAR: services + add-ons after discount, excluding VAT and the delivery fee.
+  basis        Decimal          @db.Decimal(12, 2)
+  status       CommissionStatus @default(EARNED)
+  earnedAt     DateTime         @default(now()) @map("earned_at") @db.Timestamptz(3)
+  paidAt       DateTime?        @map("paid_at") @db.Timestamptz(3)
+  paidByUserId String?          @map("paid_by_user_id")
+  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  staff   Staff   @relation(fields: [staffId], references: [id], onDelete: Restrict)
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  paidBy  User?   @relation("CommissionPaidBy", fields: [paidByUserId], references: [id], onDelete: Restrict)
+
+  @@index([staffId, status])
+  @@index([status, earnedAt])
+  @@index([staffId, earnedAt])
+  @@map("commissions")
 }

@@ -12,6 +12,7 @@ import type { BookingStatus } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { calculateOrderPricing, type AutomaticDiscountDefinition, type PricingBreakdown } from '../pricing/pricing-engine.js';
 import { creditLoyaltyIfEarned } from '../loyalty/loyalty-earning.js';
+import { earnCommissionIfEligible } from '../commissions/commission-earning.js';
 import { assertCouponApplied, couponNotApplicable, loadAutomaticDiscounts, loadCoupon, type LoadedCoupon } from './booking-coupons.js';
 import { fromDbDate, toDbDate, toMinutes } from '../staff/staff-rules.js';
 import {
@@ -301,6 +302,8 @@ export class BookingsService {
       const couponReleased = to === 'CANCELLED' && (await releaseCouponRedemption(tx, id, now));
       // F5: points when the booking is now COMPLETED and already PAID (else the payment confirmation credits them).
       if (to === 'COMPLETED') await creditLoyaltyIfEarned(tx, this.audit, id, actor.id);
+      // W2-F3: the staff commission, same rule (COMPLETED and PAID), same transaction.
+      if (to === 'COMPLETED') await earnCommissionIfEligible(tx, this.audit, id, actor.id);
       await this.audit.record(tx, {
         actorUserId: actor.id,
         action: 'BOOKING_STATUS_CHANGED',
@@ -348,6 +351,8 @@ export class BookingsService {
       if (changed.count !== 1) throw new AppException(ErrorCode.BOOKING_INVALID_TRANSITION, HttpStatus.CONFLICT, { reason: 'CHANGED_CONCURRENTLY' });
       // F5: same rule for staff completion.
       if (to === 'COMPLETED') await creditLoyaltyIfEarned(tx, this.audit, id, actor.id);
+      // W2-F3: the staff commission, same rule (COMPLETED and PAID), same transaction.
+      if (to === 'COMPLETED') await earnCommissionIfEligible(tx, this.audit, id, actor.id);
       await this.audit.record(tx, {
         actorUserId: actor.id,
         action: 'BOOKING_STATUS_CHANGED',

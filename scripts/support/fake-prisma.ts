@@ -24,7 +24,7 @@ function cmp(a: any, b: any): number {
 export class FakePrisma {
   tables: Tables = {
     user: [], staff: [], staffService: [], staffWeeklyShift: [], staffScheduleException: [], staffTimeOff: [],
-    holiday: [], notification: [], auditLog: [], branch: [], service: [], booking: [], coupon: [], couponRedemption: [], automaticDiscount: [], loyaltyTransaction: [], loyaltySettings: [], walletTransaction: [],
+    holiday: [], notification: [], auditLog: [], branch: [], service: [], booking: [], coupon: [], couponRedemption: [], automaticDiscount: [], loyaltyTransaction: [], loyaltySettings: [], walletTransaction: [], commission: [],
   };
 
   /** Relation resolvers used by where-filters and includes. */
@@ -106,6 +106,7 @@ export class FakePrisma {
           }
           return 0;
         });
+        if (a.skip) list = list.slice(a.skip);
         if (a.take) list = list.slice(0, a.take);
         return list.map((x) => self.shape(table, x, a.include ?? a.select));
       },
@@ -205,6 +206,8 @@ export class FakePrisma {
   loyaltySettings = this.model('loyaltySettings', 'lset');
   /** F6: wallet ledger. */
   walletTransaction = this.model('walletTransaction', 'wal');
+  /** W2-F3: staff commissions (earned by the booking/payment services). */
+  commission = this.model('commission', 'com');
 
   /** Row lock used by the services: returns the row if it exists. */
   async $queryRaw(strings: TemplateStringsArray, ...values: unknown[]) {
@@ -234,6 +237,7 @@ const UNIQUE_KEYS: Record<string, string[][]> = {
   loyaltyTransaction: [['bookingId', 'type'], ['paymentId']],
   walletTransaction: [['paymentId'], ['giftCardId']],
   giftCard: [['codeHash']],
+  commission: [['bookingId']],
 };
 function violatesUnique(rows: Row[], table: string, d: Row): boolean {
   return (UNIQUE_KEYS[table] ?? []).some((key) => key.every((k) => d[k] != null) && rows.some((x) => key.every((k) => x[k] === d[k])));
@@ -251,6 +255,7 @@ function defaults(table: string): Row {
     case 'holiday': return { active: true, branchId: null, nameEn: null };
     case 'notification': return { readAt: null, data: null };
     case 'auditLog': return { before: null, after: null };
+    case 'commission': return { status: 'EARNED', earnedAt: new Date(), paidAt: null, paidByUserId: null };
     default: return {};
   }
 }
