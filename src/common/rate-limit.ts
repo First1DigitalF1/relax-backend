@@ -9,17 +9,9 @@ export const LoginRateLimit = () => SetMetadata(LOGIN_THROTTLE_KEY, true);
 const isLoginRoute = (ctx: ExecutionContext): boolean =>
   Reflect.getMetadata(LOGIN_THROTTLE_KEY, ctx.getHandler()) === true;
 
-const GIFT_CARD_THROTTLE_KEY = 'giftCardRedeemThrottle';
-/** F7: marks the gift card redemption route for the strict redemption limiter (per IP). */
-export const GiftCardRedeemRateLimit = () => SetMetadata(GIFT_CARD_THROTTLE_KEY, true);
-const isGiftCardRoute = (ctx: ExecutionContext): boolean =>
-  Reflect.getMetadata(GIFT_CARD_THROTTLE_KEY, ctx.getHandler()) === true;
-export const GIFT_CARD_REDEEM_LIMIT = { ttl: 60_000, limit: 5 };
-
 /**
  * - `default`: every route, 120 requests / minute per client IP.
  * - `login`: routes marked with @LoginRateLimit(), 5 attempts / minute per IP + email.
- * - `giftCard` (F7): routes marked with @GiftCardRedeemRateLimit(), 5 redemption attempts / minute per IP.
  * Exceeding either returns 429 `{ error: { code: "RATE_LIMITED" } }`.
  * In-memory storage: fine for one API instance; use a shared store (e.g. Redis) when scaling out.
  * Behind a reverse proxy, `req.ip` is the real client IP via Express `trust proxy` (fixed hop count, common/trust-proxy.ts).
@@ -36,12 +28,6 @@ export const throttlerOptions: ThrottlerModuleOptions = {
         const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
         return `${req.ip}|${email}`;
       },
-    },
-    {
-      name: 'giftCard',
-      ...GIFT_CARD_REDEEM_LIMIT,
-      skipIf: (ctx) => !isGiftCardRoute(ctx),
-      getTracker: (req: Record<string, any>) => `gift-card|${req.ip}`,
     },
   ],
 };

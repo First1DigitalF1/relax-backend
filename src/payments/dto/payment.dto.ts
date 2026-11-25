@@ -1,26 +1,15 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsInt, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { IsEnum, IsNumber, IsOptional, IsString, Matches, MaxLength, Min, MinLength } from 'class-validator';
 import { Trim } from '../../common/validation.js';
 import { BookingStatus, PaymentMethod, PaymentStatus } from '../../generated/prisma/enums.js';
 import { CustomerContactDto } from '../../bookings/dto/booking.dto.js';
 
-/**
- * P5 + F6. CASH / BANK_TRANSFER / WALLET: `amount` in SAR (required). LOYALTY_POINTS: `points` (whole points,
- * required) and no amount; the server converts points to SAR. WALLET and LOYALTY_POINTS are confirmed immediately.
- */
 export class SubmitPaymentDto {
   @ApiProperty({ enum: PaymentMethod }) @IsEnum(PaymentMethod) method!: PaymentMethod;
-  @ApiPropertyOptional({ description: 'SAR, max 2 decimals; at most the booking outstanding amount. Not for LOYALTY_POINTS.', example: 400.5 })
-  @IsOptional()
+  @ApiProperty({ description: 'SAR, max 2 decimals; at most the booking outstanding amount', example: 400.5 })
   @IsNumber({ maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false })
   @Min(0.01)
-  amount?: number;
-  @ApiPropertyOptional({ description: 'LOYALTY_POINTS only: whole points to spend (at least the minimum redemption)', example: 100 })
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Max(100_000_000)
-  points?: number;
+  amount!: number;
   @ApiPropertyOptional({ description: 'Bank transfer reference (required for BANK_TRANSFER)', maxLength: 100 })
   @IsOptional()
   @Trim()

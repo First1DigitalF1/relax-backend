@@ -5,7 +5,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 /** Anything that can run Prisma writes: the client or a transaction client. */
 export type Db = Prisma.TransactionClient;
 
-export type AuditEntityType = 'STAFF' | 'USER' | 'HOLIDAY' | 'BOOKING' | 'PAYMENT' | 'COUPON' | 'AUTOMATIC_DISCOUNT' | 'LOYALTY_SETTINGS' | 'WALLET' | 'GIFT_CARD';
+export type AuditEntityType = 'STAFF' | 'USER' | 'HOLIDAY' | 'BOOKING' | 'PAYMENT';
 
 export interface AuditEntry {
   actorUserId: string | null;

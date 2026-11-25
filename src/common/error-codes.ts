@@ -79,25 +79,6 @@ export const ErrorCode = {
   HOLIDAY_NOT_FOUND: 'HOLIDAY_NOT_FOUND',
   HOLIDAY_OVERLAP: 'HOLIDAY_OVERLAP',
   NOTIFICATION_NOT_FOUND: 'NOTIFICATION_NOT_FOUND',
-  // F1: coupons
-  COUPON_NOT_FOUND: 'COUPON_NOT_FOUND',
-  COUPON_CODE_TAKEN: 'COUPON_CODE_TAKEN',
-  /** F2: a requested coupon cannot be applied; details.reason says why (NOT_FOUND, INACTIVE, EXPIRED, ...). */
-  COUPON_NOT_APPLICABLE: 'COUPON_NOT_APPLICABLE',
-  // F4: automatic discounts
-  AUTOMATIC_DISCOUNT_NOT_FOUND: 'AUTOMATIC_DISCOUNT_NOT_FOUND',
-  // F5: loyalty
-  CUSTOMER_NOT_FOUND: 'CUSTOMER_NOT_FOUND',
-  // F6: wallet and points payments
-  WALLET_INSUFFICIENT_BALANCE: 'WALLET_INSUFFICIENT_BALANCE',
-  LOYALTY_INSUFFICIENT_POINTS: 'LOYALTY_INSUFFICIENT_POINTS',
-  LOYALTY_BELOW_MINIMUM_REDEMPTION: 'LOYALTY_BELOW_MINIMUM_REDEMPTION',
-  // F7: gift cards
-  /** One generic answer for unknown, malformed, expired, cancelled or already-redeemed codes. */
-  GIFT_CARD_INVALID: 'GIFT_CARD_INVALID',
-  GIFT_CARD_NOT_FOUND: 'GIFT_CARD_NOT_FOUND',
-  /** Admin: a redeemed or cancelled card cannot be changed. */
-  GIFT_CARD_NOT_EDITABLE: 'GIFT_CARD_NOT_EDITABLE',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

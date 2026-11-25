@@ -1,8 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
 import { ArrayMaxSize, ArrayUnique, IsArray, IsEnum, IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 import { Trim } from '../../common/validation.js';
-import { COUPON_CODE } from '../../coupons/dto/coupon.dto.js';
 import { BookingPaymentStatus, BookingStatus } from '../../generated/prisma/enums.js';
 
 export class CreateBookingDto {
@@ -16,13 +14,6 @@ export class CreateBookingDto {
   @IsOptional() @IsArray() @ArrayMaxSize(10) @ArrayUnique() @IsString({ each: true }) @MaxLength(100, { each: true })
   addonIds?: string[];
   @ApiPropertyOptional({ maxLength: 500 }) @IsOptional() @Trim() @IsString() @MaxLength(500) notes?: string;
-  /** F2: optional coupon. Trimmed and uppercased; empty = none. The server validates and prices it (never the client). */
-  @ApiPropertyOptional({ example: 'RAMADAN15' })
-  @IsOptional()
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() || undefined : value))
-  @IsString()
-  @Matches(COUPON_CODE)
-  couponCode?: string;
 }
 
 export class CancelBookingDto {
@@ -77,18 +68,10 @@ export class BookingPricingDto {
   @ApiProperty() discountableAmount!: number;
   @ApiProperty() discountAmount!: number;
   @ApiProperty({ type: String, nullable: true }) discountSource!: string | null;
-  @ApiProperty({ type: String, nullable: true, description: 'F2: the coupon applied, if any' }) couponCode!: string | null;
   @ApiProperty() deliveryFee!: number;
   @ApiProperty({ example: 0.15 }) vatRate!: number;
   @ApiProperty({ description: 'VAT included in the total' }) vatAmount!: number;
   @ApiProperty() totalPayable!: number;
-}
-
-/** F2: POST /bookings/quote. A price preview only: nothing is written and no coupon use is reserved. */
-export class BookingQuoteDto {
-  @ApiProperty() endTime!: string;
-  @ApiProperty() durationMinutes!: number;
-  @ApiProperty({ type: BookingPricingDto }) pricing!: BookingPricingDto;
 }
 
 /** Customer view: no staff identity, no internal pricing breakdown. */

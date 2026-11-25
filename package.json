@@ -23,13 +23,7 @@
     "test:packages": "tsx scripts/package-mapper.test.ts",
     "test:service-pricing": "tsx scripts/service-pricing.test.ts",
     "test:staff-rules": "tsx scripts/staff-rules.test.ts",
-    "test:staff": "tsx scripts/staff-access.test.ts",
-    "test:customers": "tsx scripts/customers.test.ts",
-    "test:coupons": "tsx scripts/coupons.test.ts",
-    "test:automatic-discounts": "tsx scripts/automatic-discounts.test.ts",
-    "test:loyalty": "tsx scripts/loyalty.test.ts",
-    "test:wallet-payments": "tsx scripts/wallet-payments.test.ts",
-    "test:gift-cards": "tsx scripts/gift-cards.test.ts"
+    "test:staff": "tsx scripts/staff-access.test.ts"
   },
   "dependencies": {
     "@nestjs/common": "^12.5.1",
