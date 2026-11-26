@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, HttpStatus } from '@nestjs/common';
 import { ApiConflictResponse, ApiCreatedResponse, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { CurrentUser, Roles, type AuthUser } from '../auth/auth.decorators.js';
 import { ApiAuthErrors, ApiNotFoundError, ApiValidationError, ErrorResponseDto } from '../common/swagger.js';
@@ -14,6 +14,10 @@ import {
   UpdateBookingStatusDto,
   UpdateStaffBookingStatusDto,
 } from './dto/booking.dto.js';
+import { Permissions } from '../rbac/permissions.decorator.js';
+import { branchScope, hasPermission } from '../rbac/access.js';
+import { AppException } from '../common/app.exception.js';
+import { ErrorCode } from '../common/error-codes.js';
 
 /** P4: create (verified customers) and admin management. */
 @ApiTags('bookings')
@@ -44,29 +48,36 @@ export class BookingsController {
     return this.bookings.quote(user, dto);
   }
 
+  @Permissions('bookings:read')
   @Roles('ADMIN')
   @Get()
   @ApiOkResponse({ type: [AdminBookingDto] })
-  list(@Query() query: AdminBookingQueryDto): Promise<AdminBookingDto[]> {
-    return this.bookings.list(query);
+  list(@CurrentUser() user: AuthUser, @Query() query: AdminBookingQueryDto): Promise<AdminBookingDto[]> {
+    return this.bookings.list(query, branchScope(user.access, 'bookings:read'));
   }
 
+  @Permissions('bookings:read')
   @Roles('ADMIN')
   @Get(':id')
   @ApiOkResponse({ type: AdminBookingDto })
   @ApiNotFoundError('BOOKING_NOT_FOUND')
-  get(@Param('id') id: string): Promise<AdminBookingDto> {
-    return this.bookings.get(id);
+  get(@CurrentUser() user: AuthUser, @Param('id') id: string): Promise<AdminBookingDto> {
+    return this.bookings.get(id, branchScope(user.access, 'bookings:read'));
   }
 
+  @Permissions('bookings:update')
   @Roles('ADMIN')
   @Patch(':id/status')
   @ApiOkResponse({ type: AdminBookingDto })
   @ApiValidationError()
   @ApiNotFoundError('BOOKING_NOT_FOUND')
   @ApiConflictResponse({ type: ErrorResponseDto, description: 'BOOKING_INVALID_TRANSITION' })
-  updateStatus(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: UpdateBookingStatusDto): Promise<AdminBookingDto> {
-    return this.bookings.updateStatus(user, id, dto.status, dto.reason);
+  async updateStatus(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: UpdateBookingStatusDto): Promise<AdminBookingDto> {
+    // W2-F4: cancelling also needs bookings:cancel; branch-scoped roles act on their branches only.
+    if (dto.status === 'CANCELLED' && !hasPermission(user.access, 'bookings:cancel')) {
+      throw new AppException(ErrorCode.FORBIDDEN, HttpStatus.FORBIDDEN, { required: ['bookings:cancel'] });
+    }
+    return this.bookings.updateStatus(user, id, dto.status, dto.reason, undefined, branchScope(user.access, 'bookings:update'));
   }
 }
 

@@ -17,6 +17,7 @@ import type {
   SetStaffServicesDto,
   UpdateStaffDto,
 } from './dto/staff.dto.js';
+import { scopedBranchFilter, type BranchScope } from '../rbac/access.js';
 
 export const staffInclude = {
   branch: { select: { id: true, nameAr: true, active: true } },
@@ -144,13 +145,20 @@ export class StaffService {
     private readonly notifications: NotificationsService,
   ) {}
 
-  async list(q: { branchId?: string; active?: boolean }): Promise<StaffAdminDto[]> {
+  /** W2-F4: `scope` limits the list to the caller's branches (staff without a branch are then hidden). */
+  async list(q: { branchId?: string; active?: boolean }, scope?: BranchScope): Promise<StaffAdminDto[]> {
     const rows = await this.prisma.staff.findMany({
-      where: { branchId: q.branchId, active: q.active },
+      where: { branchId: scopedBranchFilter(scope, q.branchId), active: q.active },
       include: staffInclude,
       orderBy: [{ active: 'desc' }, { nameAr: 'asc' }],
     });
     return rows.map(toStaffAdminDto);
+  }
+
+  /** W2-F4: the staff member's branch (null = none), or undefined when the staff member does not exist. */
+  async branchIdOf(id: string): Promise<string | null | undefined> {
+    const row = await this.prisma.staff.findUnique({ where: { id }, select: { branchId: true } });
+    return row ? row.branchId : undefined;
   }
 
   async get(id: string): Promise<StaffAdminDto> {

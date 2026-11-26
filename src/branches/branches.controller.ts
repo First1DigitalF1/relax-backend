@@ -4,6 +4,7 @@ import { CurrentUser, Public, Roles, type AuthUser } from '../auth/auth.decorato
 import { ApiAuthErrors, ApiNotFoundError, ApiValidationError } from '../common/swagger.js';
 import { BranchesService } from './branches.service.js';
 import { BranchDto, CreateBranchDto, UpdateBranchDto } from './dto/branch.dto.js';
+import { Permissions } from '../rbac/permissions.decorator.js';
 
 @ApiTags('branches')
 @Controller('branches')
@@ -31,6 +32,7 @@ export class BranchesController {
   }
 
   /** Errors: CITY_NOT_FOUND (400) when cityId does not exist. */
+  @Permissions('branches:create')
   @Roles('ADMIN')
   @Post()
   @ApiCreatedResponse({ type: BranchDto })
@@ -41,6 +43,7 @@ export class BranchesController {
   }
 
   /** Partial update; the admin "toggle active" switch sends `{ active }`. */
+  @Permissions('branches:update')
   @Roles('ADMIN')
   @Patch(':id')
   @ApiOkResponse({ type: BranchDto })

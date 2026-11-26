@@ -52,6 +52,8 @@ model User {
   redeemedGiftCards   GiftCard[]
   customerReviews     Review[]             @relation("CustomerReviews")
   paidCommissions     Commission[]         @relation("CommissionPaidBy")
+  roleAssignments     RoleAssignment[]     @relation("RoleAssignmentUser")
+  assignedRoles       RoleAssignment[]     @relation("RoleAssignmentAssignedBy")
 
   @@map("users")
 }
@@ -128,6 +130,7 @@ model Branch {
   holidays Holiday[]
   hours    BranchHours[]
   bookings Booking[]
+  roleAssignments RoleAssignment[]
 
   @@index([cityId])
   @@map("branches")
@@ -859,4 +862,64 @@ model Commission {
   @@index([status, earnedAt])
   @@index([staffId, earnedAt])
   @@map("commissions")
+}
+
+// ───────────── W2-F4: RBAC (admin roles and permissions) ─────────────
+
+/// W2-F4: an admin role. The 6 system roles are seeded by the f4_rbac migration (src/rbac/permissions.ts).
+model Role {
+  id          String           @id @default(cuid())
+  key         String           @unique
+  nameAr      String           @map("name_ar")
+  system      Boolean          @default(false)
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+  permissions RolePermission[]
+  assignments RoleAssignment[]
+
+  @@map("roles")
+}
+
+/// W2-F4: one "resource:action" permission (e.g. bookings:read). Seeded by the migration.
+model Permission {
+  id            String           @id @default(cuid())
+  key           String           @unique
+  descriptionAr String           @map("description_ar")
+  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  roles         RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String     @map("role_id")
+  permissionId String     @map("permission_id")
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+/// W2-F4 ("UserRole" in the spec; that name is the existing account-type enum): a role assigned to an ADMIN account, optionally limited to one branch (branchId null = all branches).
+/// An ADMIN account without any row is a legacy full administrator (SYSTEM_ADMIN). The unique key below does not
+/// cover branchId NULL in PostgreSQL (NULLs are distinct); the migration adds a partial unique index for that case.
+model RoleAssignment {
+  id               String   @id @default(cuid())
+  userId           String   @map("user_id")
+  roleId           String   @map("role_id")
+  branchId         String?  @map("branch_id")
+  assignedByUserId String?  @map("assigned_by_user_id")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user       User    @relation("RoleAssignmentUser", fields: [userId], references: [id], onDelete: Restrict)
+  role       Role    @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  branch     Branch? @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  assignedBy User?   @relation("RoleAssignmentAssignedBy", fields: [assignedByUserId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, roleId, branchId])
+  @@index([userId])
+  @@index([branchId])
+  @@map("user_roles")
 }

@@ -174,6 +174,12 @@ export class FakePrisma {
         for (const r of list) Object.assign(r, a.data);
         return { count: list.length };
       },
+      async delete(a: Row) {
+        const r = rows().find((x) => self.match(table, x, a.where));
+        if (!r) throw new Error(`${table} not found for delete`);
+        this_tables(self)[table] = rows().filter((x) => x !== r);
+        return r;
+      },
       async deleteMany(a: Row) {
         const keep = rows().filter((x) => !self.match(table, x, a.where));
         const count = rows().length - keep.length;
@@ -238,6 +244,8 @@ const UNIQUE_KEYS: Record<string, string[][]> = {
   walletTransaction: [['paymentId'], ['giftCardId']],
   giftCard: [['codeHash']],
   commission: [['bookingId']],
+  /** W2-F4: like PostgreSQL, NULL branchId never clashes (the migration adds a partial index; the service also checks). */
+  roleAssignment: [['userId', 'roleId', 'branchId']],
 };
 function violatesUnique(rows: Row[], table: string, d: Row): boolean {
   return (UNIQUE_KEYS[table] ?? []).some((key) => key.every((k) => d[k] != null) && rows.some((x) => key.every((k) => x[k] === d[k])));

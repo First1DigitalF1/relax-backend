@@ -109,6 +109,21 @@ export const ErrorCode = {
   // W2-F3: commissions
   COMMISSION_NOT_FOUND: 'COMMISSION_NOT_FOUND',
   COMMISSION_ALREADY_PAID: 'COMMISSION_ALREADY_PAID',
+  // W2-F4: RBAC
+  /** The record belongs to a branch outside the caller's role scope. */
+  BRANCH_SCOPE_FORBIDDEN: 'BRANCH_SCOPE_FORBIDDEN',
+  ROLE_NOT_FOUND: 'ROLE_NOT_FOUND',
+  ROLE_ASSIGNMENT_NOT_FOUND: 'ROLE_ASSIGNMENT_NOT_FOUND',
+  ROLE_ALREADY_ASSIGNED: 'ROLE_ALREADY_ASSIGNED',
+  /** BRANCH_MANAGER needs a branch. */
+  ROLE_BRANCH_REQUIRED: 'ROLE_BRANCH_REQUIRED',
+  /** SYSTEM_ADMIN cannot be limited to a branch. */
+  ROLE_BRANCH_NOT_ALLOWED: 'ROLE_BRANCH_NOT_ALLOWED',
+  /** Removing the last assignment would turn the account back into a full (legacy) administrator. */
+  ROLE_LAST_ASSIGNMENT: 'ROLE_LAST_ASSIGNMENT',
+  /** The change would leave no active full administrator. */
+  ROLE_LAST_SYSTEM_ADMIN: 'ROLE_LAST_SYSTEM_ADMIN',
+  USER_NOT_ADMIN: 'USER_NOT_ADMIN',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

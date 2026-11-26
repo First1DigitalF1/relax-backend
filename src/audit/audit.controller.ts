@@ -5,6 +5,7 @@ import { IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-va
 import { Roles } from '../auth/auth.decorators.js';
 import { ApiAuthErrors, ApiValidationError } from '../common/swagger.js';
 import { AuditService, type AuditLogDto } from './audit.service.js';
+import { Permissions } from '../rbac/permissions.decorator.js';
 
 export class AuditLogQueryDto {
   @IsOptional() @IsIn(['STAFF', 'USER', 'HOLIDAY']) entityType?: string;
@@ -23,6 +24,7 @@ export class AuditLogQueryDto {
 export class AuditController {
   constructor(private readonly audit: AuditService) {}
 
+  @Permissions('audit-log:read')
   @Get()
   @ApiOkResponse({ description: 'Newest first; never contains passwords or hashes' })
   @ApiValidationError()

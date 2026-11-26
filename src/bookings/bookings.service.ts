@@ -13,6 +13,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { calculateOrderPricing, type AutomaticDiscountDefinition, type PricingBreakdown } from '../pricing/pricing-engine.js';
 import { creditLoyaltyIfEarned } from '../loyalty/loyalty-earning.js';
 import { earnCommissionIfEligible } from '../commissions/commission-earning.js';
+import { assertInScope, scopedBranchFilter, type BranchScope } from '../rbac/access.js';
 import { assertCouponApplied, couponNotApplicable, loadAutomaticDiscounts, loadCoupon, type LoadedCoupon } from './booking-coupons.js';
 import { fromDbDate, toDbDate, toMinutes } from '../staff/staff-rules.js';
 import {
@@ -261,9 +262,10 @@ export class BookingsService {
 
   // ───────────── Admin ─────────────
 
-  async list(query: AdminBookingQueryDto): Promise<AdminBookingDto[]> {
+  /** W2-F4: `scope` = the caller's branch scope (undefined / 'ALL' = every branch). */
+  async list(query: AdminBookingQueryDto, scope?: BranchScope): Promise<AdminBookingDto[]> {
     const rows = await this.prisma.booking.findMany({
-      where: { status: query.status, branchId: query.branchId, date: query.date ? toDbDate(query.date) : undefined },
+      where: { status: query.status, branchId: scopedBranchFilter(scope, query.branchId), date: query.date ? toDbDate(query.date) : undefined },
       orderBy: { startsAt: 'asc' },
       take: 200,
     });
@@ -271,9 +273,10 @@ export class BookingsService {
     return (await this.withAddonsMany(rows)).map((b) => toAdminDto(b, contacts.get(b.customerId) ?? null));
   }
 
-  async get(id: string): Promise<AdminBookingDto> {
+  async get(id: string, scope?: BranchScope): Promise<AdminBookingDto> {
     const row = await this.prisma.booking.findUnique({ where: { id } });
     if (!row) throw notFound();
+    assertInScope(scope, row.branchId);
     const contacts = await this.customerContacts([row.customerId]);
     return toAdminDto(await this.withAddons(this.prisma, row), contacts.get(row.customerId) ?? null);
   }
@@ -287,9 +290,10 @@ export class BookingsService {
   }
 
   /** Allowed admin transitions only; the update is conditional on the status read, so concurrent changes conflict. */
-  async updateStatus(actor: AuthUser, id: string, to: BookingStatus, reason: string | undefined, now: Date = new Date()): Promise<AdminBookingDto> {
+  async updateStatus(actor: AuthUser, id: string, to: BookingStatus, reason: string | undefined, now: Date = new Date(), scope?: BranchScope): Promise<AdminBookingDto> {
     const row = await this.prisma.booking.findUnique({ where: { id } });
     if (!row) throw notFound();
+    assertInScope(scope, row.branchId); // W2-F4: 403 for a booking of another branch
     const problem = checkAdminTransition(row.status, to, row.startsAt, now);
     if (problem) throw new AppException(ErrorCode.BOOKING_INVALID_TRANSITION, HttpStatus.CONFLICT, { from: row.status, to, reason: problem });
     await this.prisma.$transaction(async (tx) => {

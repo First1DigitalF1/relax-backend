@@ -4,6 +4,7 @@ import { IsNumber, Max, Min } from 'class-validator';
 import { CurrentUser, Roles, type AuthUser } from '../auth/auth.decorators.js';
 import { ApiAuthErrors, ApiNotFoundError, ApiValidationError } from '../common/swagger.js';
 import { LoyaltyService, type LoyaltySettingsDto, type LoyaltySummaryDto } from './loyalty.service.js';
+import { Permissions } from '../rbac/permissions.decorator.js';
 
 /** 0 pauses earning; at most 2 decimals (e.g. 0.5 point per SAR). */
 export class UpdateLoyaltySettingsDto {
@@ -33,6 +34,7 @@ export class MyLoyaltyController {
 export class CustomerLoyaltyController {
   constructor(private readonly loyalty: LoyaltyService) {}
 
+  @Permissions('loyalty:read')
   @Get()
   @ApiOkResponse({ description: '{ balance, entries (newest 20) }' })
   @ApiNotFoundError('CUSTOMER_NOT_FOUND')
@@ -49,12 +51,14 @@ export class CustomerLoyaltyController {
 export class LoyaltySettingsController {
   constructor(private readonly loyalty: LoyaltyService) {}
 
+  @Permissions('loyalty:read')
   @Get()
   @ApiOkResponse({ description: '{ pointsPerSar, updatedAt }' })
   get(): Promise<LoyaltySettingsDto> {
     return this.loyalty.getSettings();
   }
 
+  @Permissions('loyalty:adjust')
   @Patch()
   @ApiOkResponse({ description: '{ pointsPerSar, updatedAt }' })
   @ApiValidationError()

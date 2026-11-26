@@ -11,6 +11,7 @@ import {
   MyCommissionDto,
 } from './dto/commission.dto.js';
 import { CommissionsService } from './commissions.service.js';
+import { Permissions } from '../rbac/permissions.decorator.js';
 
 /** W2-F3: admin commission ledger and payouts. */
 @ApiTags('commissions')
@@ -20,6 +21,7 @@ import { CommissionsService } from './commissions.service.js';
 export class CommissionsController {
   constructor(private readonly commissions: CommissionsService) {}
 
+  @Permissions('commissions:read')
   @Get()
   @ApiOkResponse({ type: AdminCommissionPageDto })
   @ApiValidationError()
@@ -27,6 +29,7 @@ export class CommissionsController {
     return this.commissions.list(query);
   }
 
+  @Permissions('commissions:read')
   @Get('summary')
   @ApiOkResponse({ type: [CommissionSummaryDto] })
   @ApiValidationError()
@@ -34,6 +37,7 @@ export class CommissionsController {
     return this.commissions.summary(query);
   }
 
+  @Permissions('commissions:pay')
   @Post(':id/pay')
   @HttpCode(200)
   @ApiOkResponse({ type: AdminCommissionDto })

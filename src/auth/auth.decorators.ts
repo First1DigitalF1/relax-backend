@@ -1,5 +1,6 @@
 import { createParamDecorator, ExecutionContext, SetMetadata } from '@nestjs/common';
 import type { UserRole } from '../generated/prisma/enums.js';
+import type { AdminAccess } from '../rbac/access.js';
 
 export const IS_PUBLIC_KEY = 'isPublic';
 /** Opt a route out of the global JWT guard (all routes require auth by default). */
@@ -19,6 +20,8 @@ export const AllowPendingPasswordChange = () => SetMetadata(ALLOW_PENDING_PASSWO
 export interface AuthUser {
   id: string;
   role: UserRole;
+  /** W2-F4: ADMIN accounts on @Permissions routes: resolved roles (set by the PermissionGuard). */
+  access?: AdminAccess;
 }
 
 /** The authenticated user. On @Public() routes it is `undefined` unless a valid token was sent. */

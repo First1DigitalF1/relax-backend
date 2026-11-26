@@ -13,6 +13,7 @@ import {
   UpdateReviewDto,
 } from './dto/review.dto.js';
 import { ReviewsService } from './reviews.service.js';
+import { Permissions } from '../rbac/permissions.decorator.js';
 
 /** W2-F2: the caller's own reviews (CLIENT). */
 @ApiTags('reviews')
@@ -55,6 +56,7 @@ export class MyReviewsController {
 export class ReviewsController {
   constructor(private readonly reviews: ReviewsService) {}
 
+  @Permissions('reviews:read')
   @Get()
   @ApiOkResponse({ type: [AdminReviewDto] })
   @ApiValidationError()
@@ -62,6 +64,7 @@ export class ReviewsController {
     return this.reviews.list(query);
   }
 
+  @Permissions('reviews:moderate')
   @Patch(':id/status')
   @ApiOkResponse({ type: AdminReviewDto })
   @ApiValidationError()

@@ -1,0 +1,440 @@
+/**
+ * W2-F4 RBAC on the in-memory FakePrisma: PermissionGuard against the real controller metadata, legacy admins (no role
+ * assignment = full access), the 6 seeded roles, multi-role unions, branch scope on bookings and staff, role
+ * assignment endpoints (audit, rules, lockout protection, concurrency), and the migration seed matching the catalog.
+ *   npx tsx scripts/rbac.test.ts
+ *
+ * Only real PostgreSQL verifies: the unique keys (incl. the partial index for branch_id NULL), the advisory lock and
+ * the seed INSERTs. Here transactions are serialized and duplicates are checked by the service.
+ */
+import 'reflect-metadata';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Controller, Get, type ExecutionContext } from '@nestjs/common';
+import { PATH_METADATA } from '@nestjs/common/constants.js';
+import { Reflector } from '@nestjs/core';
+import { AuditService } from '../src/audit/audit.service.js';
+import { ROLES_KEY, Roles, type AuthUser } from '../src/auth/auth.decorators.js';
+import { BookingsController, MyBookingsController, StaffBookingsController } from '../src/bookings/bookings.controller.js';
+import { BookingsService } from '../src/bookings/bookings.service.js';
+import { appValidationPipe } from '../src/common/validation.js';
+import { CommissionsController, MyCommissionsController } from '../src/commissions/commissions.controller.js';
+import { Prisma } from '../src/generated/prisma/client.js';
+import { NotificationsService } from '../src/notifications/notifications.service.js';
+import { MyPaymentsController, PaymentsController } from '../src/payments/payments.controller.js';
+import { branchScope, hasPermission, scopedBranchFilter } from '../src/rbac/access.js';
+import { AssignRoleDto } from '../src/rbac/dto/rbac.dto.js';
+import { PermissionGuard } from '../src/rbac/permission.guard.js';
+import { PERMISSIONS_KEY } from '../src/rbac/permissions.decorator.js';
+import { ALL_PERMISSION_KEYS, PERMISSIONS, ROLES, permissionSeedId, roleSeedId, type PermissionKey } from '../src/rbac/permissions.js';
+import { RbacCatalogController, UserRolesController } from '../src/rbac/roles.controller.js';
+import { RolesService } from '../src/rbac/roles.service.js';
+import { ReviewsController } from '../src/reviews/reviews.controller.js';
+import { StaffScheduleService } from '../src/staff/staff-schedule.service.js';
+import { StaffController } from '../src/staff/staff.controller.js';
+import { StaffService } from '../src/staff/staff.service.js';
+import { FakePrisma } from './support/fake-prisma.js';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+let passed = 0;
+async function check(name: string, fn: () => Promise<void> | void): Promise<void> {
+  await fn();
+  passed++;
+  console.log(`  ok  ${name}`);
+}
+async function rejects(p: Promise<unknown>, code: string, status?: number): Promise<void> {
+  await assert.rejects(p, (e: { getResponse?: () => { error?: { code?: string } }; getStatus?: () => number }) => {
+    assert.equal(e.getResponse?.().error?.code, code);
+    if (status !== undefined) assert.equal(e.getStatus?.(), status);
+    return true;
+  });
+}
+
+type Model = FakePrisma['user'];
+/** FakePrisma + RBAC tables seeded like the migration, bookings with add-ons; serialized transactions. */
+class RbacFake extends FakePrisma {
+  override booking: Model;
+  bookingAddon: Model;
+  payment: Model;
+  role: Model;
+  permission: Model;
+  rolePermission: Model;
+  roleAssignment: Model;
+  queries = 0;
+  private queue: Promise<unknown> = Promise.resolve();
+  constructor() {
+    super();
+    const model = (t: string, p: string) => (this as unknown as { model: (t: string, p: string) => Model }).model(t, p);
+    Object.assign(this.tables, { booking: [], bookingAddon: [], payment: [], role: [], permission: [], rolePermission: [], roleAssignment: [] });
+    this.booking = model('booking', 'bk');
+    this.bookingAddon = model('bookingAddon', 'ba');
+    this.payment = model('payment', 'pay');
+    this.role = model('role', 'role');
+    this.permission = model('permission', 'perm');
+    this.rolePermission = model('rolePermission', 'rp');
+    this.roleAssignment = model('roleAssignment', 'ra');
+    // Seed exactly like the f4_rbac migration.
+    for (const r of ROLES) this.tables.role!.push({ id: roleSeedId(r.key), key: r.key, nameAr: r.nameAr, system: true, createdAt: new Date(), updatedAt: new Date() });
+    for (const p of PERMISSIONS) this.tables.permission!.push({ id: permissionSeedId(p.key), key: p.key, descriptionAr: p.descriptionAr, createdAt: new Date() });
+    for (const r of ROLES) for (const k of r.permissions) this.tables.rolePermission!.push({ roleId: roleSeedId(r.key), permissionId: permissionSeedId(k) });
+    const counted = this.roleAssignment;
+    this.roleAssignment = new Proxy(counted, { get: (t, prop) => { this.queries++; return (t as Record<string | symbol, unknown>)[prop]; } });
+  }
+  override async $queryRaw(strings: TemplateStringsArray, ...values: unknown[]) {
+    if (/FROM bookings WHERE id = \? FOR UPDATE/.test(strings.join('?'))) {
+      return this.tables.booking!.some((b) => b.id === values[0]) ? [{ id: values[0] }] : [];
+    }
+    return super.$queryRaw(strings, ...values);
+  }
+  override async $transaction<T>(fn: (tx: FakePrisma) => Promise<T>): Promise<T> {
+    const run = async () => {
+      const snapshot = Object.fromEntries(Object.entries(this.tables).map(([k, rows]) => [k, rows.map((r) => ({ ...r }))]));
+      try {
+        return await fn(this);
+      } catch (e) {
+        this.tables = snapshot;
+        throw e;
+      }
+    };
+    const result = this.queue.then(run, run);
+    this.queue = result.catch(() => undefined);
+    return result;
+  }
+}
+
+const D = (n: number) => new Prisma.Decimal(n);
+const PAST = new Date(Date.now() - 2 * 60 * 60 * 1000);
+
+function world() {
+  const db = new RbacFake();
+  db.tables.branch!.push({ id: 'br-a', nameAr: 'فرع الشمال', active: true, cityId: 'c1' }, { id: 'br-b', nameAr: 'فرع الجنوب', active: true, cityId: 'c1' });
+  db.tables.user!.push(
+    { id: 'adm-root', name: 'مديرة النظام', role: 'ADMIN', active: true },
+    { id: 'adm-2', name: 'مديرة ثانية', role: 'ADMIN', active: true },
+    { id: 'adm-acc', name: 'محاسبة', role: 'ADMIN', active: true },
+    { id: 'adm-cs', name: 'خدمة العملاء', role: 'ADMIN', active: true },
+    { id: 'adm-bm', name: 'مديرة فرع', role: 'ADMIN', active: true },
+    { id: 'adm-multi', name: 'متعددة', role: 'ADMIN', active: true },
+    { id: 'usr-staff', name: 'أخصائية', role: 'STAFF', active: true },
+    { id: 'cust-1', name: 'نورة', role: 'CLIENT', active: true },
+  );
+  db.tables.staff!.push(
+    { id: 'st-a', userId: 'usr-staff', nameAr: 'مريم', branchId: 'br-a', active: true, commissionRate: D(30), createdAt: new Date(), updatedAt: new Date() },
+    { id: 'st-b', userId: null, nameAr: 'هند', branchId: 'br-b', active: true, commissionRate: D(25), createdAt: new Date(), updatedAt: new Date() },
+    { id: 'st-none', userId: null, nameAr: 'بدون فرع', branchId: null, active: true, commissionRate: D(20), createdAt: new Date(), updatedAt: new Date() },
+  );
+  const booking = (id: string, branchId: string, staffId: string) => ({
+    id, customerId: 'cust-1', branchId, serviceId: 'srv', staffId, date: new Date('2026-11-25T00:00:00Z'), startTime: '10:00', endTime: '11:00',
+    startsAt: PAST, endsAt: PAST, durationMinutes: 60, status: 'CONFIRMED', serviceNameAr: 'مساج', servicePrice: D(100), discountableAmount: D(100),
+    discountAmount: D(0), discountSource: null, discountReference: null, deliveryFee: D(0), vatRate: D(0.15), vatAmount: D(13.04), totalPayable: D(100),
+    pricingBreakdown: {}, customerNotes: null, cancelledAt: null, cancelledByUserId: null, cancellationReason: null, cancellationFeePercent: null,
+    paidAmount: D(0), paymentStatus: 'UNPAID', createdAt: new Date(), updatedAt: new Date(),
+  });
+  db.tables.booking!.push(booking('bk-a', 'br-a', 'st-a'), booking('bk-b', 'br-b', 'st-b'));
+  const assign = (userId: string, roleKey: string, branchId: string | null = null) =>
+    db.tables.roleAssignment!.push({ id: `ra-${userId}-${roleKey}-${branchId ?? 'all'}`, userId, roleId: roleSeedId(roleKey), branchId, assignedByUserId: 'adm-root', createdAt: new Date() });
+  assign('adm-acc', 'ACCOUNTANT');
+  assign('adm-cs', 'CUSTOMER_SERVICE');
+  assign('adm-bm', 'BRANCH_MANAGER', 'br-a');
+  assign('adm-multi', 'ACCOUNTANT');
+  assign('adm-multi', 'CUSTOMER_SERVICE');
+  const audit = new AuditService(db as never);
+  const guard = new PermissionGuard(new Reflector(), db as never);
+  const bookingsSvc = new BookingsService(db as never, {} as never, audit);
+  const notifications = new NotificationsService(db as never);
+  const staffSvc = new StaffService(db as never, audit, notifications);
+  const staffCtl = new StaffController(staffSvc, new StaffScheduleService(db as never, audit, notifications, staffSvc));
+  const roles = new RolesService(db as never, audit);
+  return { db, audit, guard, bookings: new BookingsController(bookingsSvc), staffCtl, roles, assign };
+}
+
+const ctx = (cls: { prototype: object }, method: string, user?: AuthUser): ExecutionContext => {
+  const handler = (cls.prototype as Record<string, () => unknown>)[method];
+  if (!handler) throw new Error(`${(cls as unknown as { name: string }).name}.${method} missing`);
+  const req = { user };
+  return { getHandler: () => handler, getClass: () => cls, switchToHttp: () => ({ getRequest: () => req }) } as unknown as ExecutionContext;
+};
+/** Runs the guard like Nest does; returns the request user (with `access`) when allowed. */
+async function enter(w: ReturnType<typeof world>, cls: { prototype: object }, method: string, user: AuthUser): Promise<AuthUser> {
+  const u = { ...user };
+  await w.guard.canActivate(ctx(cls, method, u));
+  return u;
+}
+const admin = (id: string): AuthUser => ({ id, role: 'ADMIN' });
+const ids = (rows: { id: string }[]) => rows.map((r) => r.id).sort();
+
+/** Every exported controller class of src (by @Controller metadata). */
+async function allControllers(): Promise<{ name: string; cls: { prototype: object } }[]> {
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const f of readdirSync(dir)) {
+      const p = path.join(dir, f);
+      if (statSync(p).isDirectory()) { if (f !== 'generated') walk(p); } else if (f.endsWith('.controller.ts')) files.push(p);
+    }
+  };
+  walk(path.join(root, 'src'));
+  const out: { name: string; cls: { prototype: object } }[] = [];
+  for (const f of files) {
+    const mod = (await import(pathToFileURL(f).href)) as Record<string, unknown>;
+    for (const [name, v] of Object.entries(mod)) {
+      if (typeof v === 'function' && Reflect.getMetadata(PATH_METADATA, v) !== undefined) out.push({ name, cls: v as { prototype: object } });
+    }
+  }
+  return out;
+}
+const routeMethods = (cls: { prototype: object }) =>
+  Object.getOwnPropertyNames(cls.prototype).filter((m) => m !== 'constructor' && Reflect.getMetadata(PATH_METADATA, (cls.prototype as Record<string, unknown>)[m] as object) !== undefined);
+
+// ───────────── Catalog and seed ─────────────
+
+await check('catalog: 6 system roles, 63 permissions, 113 role links; SYSTEM_ADMIN has all; matrix as approved', () => {
+  assert.equal(ROLES.length, 6);
+  assert.equal(PERMISSIONS.length, 63);
+  assert.equal(new Set(ALL_PERMISSION_KEYS).size, 63, 'unique keys');
+  assert.equal(ROLES.reduce((n, r) => n + r.permissions.length, 0), 113);
+  const perms = (k: string) => new Set(ROLES.find((r) => r.key === k)!.permissions);
+  assert.equal(perms('SYSTEM_ADMIN').size, 63);
+  const mgmt = perms('MANAGEMENT');
+  assert.ok(!mgmt.has('roles:assign') && !mgmt.has('settings:read') && !mgmt.has('settings:update') && mgmt.has('roles:read'));
+  assert.ok(['bookings:create', 'bookings:update', 'bookings:cancel', 'staff:create', 'staff:update', 'staff:deactivate', 'staff:accounts', 'clients:read', 'reports:read'].every((k) => mgmt.has(k as never)));
+  assert.ok(!mgmt.has('payments:confirm') && !mgmt.has('commissions:pay'));
+  assert.deepEqual([...perms('CUSTOMER_SERVICE')].sort(), ['bookings:read', 'bookings:update', 'clients:read', 'reviews:moderate', 'reviews:read']);
+  assert.deepEqual([...perms('ACCOUNTANT')].sort(), ['bookings:read', 'commissions:pay', 'commissions:read', 'payments:confirm', 'payments:read', 'payments:reject', 'reports:read']);
+  assert.deepEqual([...perms('SUPERVISOR')].sort(), ['bookings:read', 'bookings:update', 'reports:read', 'staff:read', 'staff:update']);
+  assert.deepEqual([...perms('BRANCH_MANAGER')].sort(), [...perms('SUPERVISOR')].sort());
+  for (const r of ROLES) for (const k of r.permissions) assert.ok(ALL_PERMISSION_KEYS.includes(k), `${r.key}: ${k}`);
+});
+
+await check('migration seed matches the catalog exactly (roles, permissions, links) and never touches users', () => {
+  const dir = path.join(root, 'prisma/migrations');
+  const name = readdirSync(dir).find((d) => d.endsWith('_f4_rbac'))!;
+  assert.ok(name > '20261125180000_f3_commissions', 'sorts after f3_commissions');
+  const sql = readFileSync(path.join(dir, name, 'migration.sql'), 'utf8');
+  for (const r of ROLES) assert.ok(sql.includes(`('${roleSeedId(r.key)}', '${r.key}', '${r.nameAr}', true,`), r.key);
+  for (const p of PERMISSIONS) assert.ok(sql.includes(`('${permissionSeedId(p.key)}', '${p.key}', '${p.descriptionAr}',`), p.key);
+  const links = [...sql.matchAll(/^ {2}\('([A-Z_]+)', '([a-z-]+:[a-z]+)'\)/gm)].map((m) => `${m[1]} ${m[2]}`);
+  assert.deepEqual(links.sort(), ROLES.flatMap((r) => r.permissions.map((k) => `${r.key} ${k}`)).sort());
+  assert.equal((sql.match(/ON CONFLICT[^;]*DO NOTHING;/g) ?? []).length, 3, 'idempotent inserts');
+  assert.ok(!/INSERT INTO "users"|UPDATE "users"|INSERT INTO "user_roles"/.test(sql), 'no user rows or assignments seeded');
+  assert.ok(sql.includes('WHERE "branch_id" IS NULL'), 'partial unique index for global assignments');
+});
+
+// ───────────── Guard (a, b, c, f, i, j) ─────────────
+
+await check('a/j. every ADMIN route has @Permissions, and a legacy admin (no assignment) passes all of them', async () => {
+  const w = world();
+  const controllers = await allControllers();
+  let adminRoutes = 0;
+  for (const { name, cls } of controllers) {
+    for (const m of routeMethods(cls)) {
+      const handler = (cls.prototype as Record<string, object>)[m]!;
+      const roles = Reflect.getMetadata(ROLES_KEY, handler) ?? Reflect.getMetadata(ROLES_KEY, cls);
+      if (!(Array.isArray(roles) && roles.length === 1 && roles[0] === 'ADMIN')) continue;
+      adminRoutes++;
+      const perms = Reflect.getMetadata(PERMISSIONS_KEY, handler) as PermissionKey[] | undefined;
+      assert.ok(perms?.length, `${name}.${m} has no @Permissions`);
+      for (const p of perms) assert.ok(ALL_PERMISSION_KEYS.includes(p), `${name}.${m}: unknown ${p}`);
+      assert.equal(await w.guard.canActivate(ctx(cls, m, admin('adm-root'))), true, `${name}.${m}`);
+    }
+  }
+  assert.equal(adminRoutes, 76, '70 annotated F1–F7/W2 routes + 6 role routes');
+});
+
+await check('b. ACCOUNTANT: payments confirm/reject and commission payouts allowed; staff:update, roles and reviews denied', async () => {
+  const w = world();
+  for (const m of ['list', 'get', 'confirm', 'reject']) await enter(w, PaymentsController, m, admin('adm-acc'));
+  await enter(w, CommissionsController, 'pay', admin('adm-acc'));
+  await enter(w, BookingsController, 'list', admin('adm-acc'));
+  for (const [cls, m] of [[StaffController, 'update'], [StaffController, 'create'], [UserRolesController, 'assign'], [ReviewsController, 'moderate']] as const) {
+    await rejects(enter(w, cls, m, admin('adm-acc')), 'FORBIDDEN', 403);
+  }
+});
+
+await check('c. CUSTOMER_SERVICE: reads and updates bookings, moderates reviews; cannot confirm payments or touch commissions', async () => {
+  const w = world();
+  await enter(w, BookingsController, 'list', admin('adm-cs'));
+  await enter(w, BookingsController, 'updateStatus', admin('adm-cs'));
+  await enter(w, ReviewsController, 'moderate', admin('adm-cs'));
+  for (const [cls, m] of [[PaymentsController, 'confirm'], [PaymentsController, 'list'], [CommissionsController, 'list'], [StaffController, 'list']] as const) {
+    await rejects(enter(w, cls, m, admin('adm-cs')), 'FORBIDDEN', 403);
+  }
+});
+
+await check('f. multi-role (ACCOUNTANT + CUSTOMER_SERVICE): union of both permission sets, nothing more', async () => {
+  const w = world();
+  await enter(w, PaymentsController, 'confirm', admin('adm-multi'));
+  await enter(w, ReviewsController, 'moderate', admin('adm-multi'));
+  await enter(w, CommissionsController, 'pay', admin('adm-multi'));
+  const u = await enter(w, BookingsController, 'list', admin('adm-multi'));
+  assert.ok(hasPermission(u.access, 'clients:read') && hasPermission(u.access, 'payments:reject'));
+  await rejects(enter(w, StaffController, 'update', admin('adm-multi')), 'FORBIDDEN', 403);
+  await rejects(enter(w, UserRolesController, 'assign', admin('adm-multi')), 'FORBIDDEN', 403);
+});
+
+await check('i. STAFF and CLIENT routes are untouched (no role lookup, no access attached); non-admins on admin routes left to @Roles', async () => {
+  const w = world();
+  w.db.queries = 0;
+  const staff: AuthUser = { id: 'usr-staff', role: 'STAFF' };
+  const client: AuthUser = { id: 'cust-1', role: 'CLIENT' };
+  for (const m of ['list', 'get', 'updateStatus']) assert.equal(await w.guard.canActivate(ctx(StaffBookingsController, m, staff)), true);
+  assert.equal(await w.guard.canActivate(ctx(MyCommissionsController, 'listMine', staff)), true);
+  for (const m of ['list', 'get', 'cancel']) assert.equal(await w.guard.canActivate(ctx(MyBookingsController, m, client)), true);
+  for (const m of ['submit', 'list']) assert.equal(await w.guard.canActivate(ctx(MyPaymentsController, m, client)), true);
+  assert.equal(w.db.queries, 0, 'no role lookup for STAFF / CLIENT');
+  // On an ADMIN route the AuthGuard already refuses other roles (403); the PermissionGuard does not decide for them.
+  assert.equal(await w.guard.canActivate(ctx(PaymentsController, 'confirm', client)), true);
+  await rejects(w.guard.canActivate(ctx(PaymentsController, 'confirm', undefined)), 'UNAUTHENTICATED', 401);
+});
+
+await check('deny by default: an ADMIN-only route without @Permissions is for full administrators only', async () => {
+  @Roles('ADMIN')
+  @Controller('unannotated')
+  class UnannotatedController {
+    @Get()
+    list() { return []; }
+  }
+  const w = world();
+  assert.equal(await w.guard.canActivate(ctx(UnannotatedController, 'list', admin('adm-root'))), true, 'legacy');
+  w.assign('adm-2', 'SYSTEM_ADMIN');
+  assert.equal(await w.guard.canActivate(ctx(UnannotatedController, 'list', admin('adm-2'))), true, 'global SYSTEM_ADMIN');
+  await rejects(w.guard.canActivate(ctx(UnannotatedController, 'list', admin('adm-acc'))), 'FORBIDDEN', 403);
+});
+
+// ───────────── Branch scope (d, e) ─────────────
+
+await check('d. BRANCH_MANAGER sees only its branch: bookings list/get and staff list (staff without a branch hidden)', async () => {
+  const w = world();
+  const bm = await enter(w, BookingsController, 'list', admin('adm-bm'));
+  assert.deepEqual(branchScope(bm.access, 'bookings:read'), ['br-a']);
+  assert.deepEqual(ids(await w.bookings.list(bm, {})), ['bk-a']);
+  assert.deepEqual(ids(await w.bookings.list(bm, { branchId: 'br-b' })), [], 'asking for another branch returns nothing');
+  assert.equal((await w.bookings.get(bm, 'bk-a')).id, 'bk-a');
+  await rejects(w.bookings.get(bm, 'bk-b'), 'BRANCH_SCOPE_FORBIDDEN', 403);
+  const root = await enter(w, BookingsController, 'list', admin('adm-root'));
+  assert.deepEqual(ids(await w.bookings.list(root, {})), ['bk-a', 'bk-b'], 'legacy admin: all branches');
+  const cs = await enter(w, BookingsController, 'list', admin('adm-cs'));
+  assert.deepEqual(ids(await w.bookings.list(cs, {})), ['bk-a', 'bk-b'], 'role without a branch: all branches');
+  const bmStaff = await enter(w, StaffController, 'list', admin('adm-bm'));
+  assert.deepEqual(ids(await w.staffCtl.list(bmStaff, {})), ['st-a']);
+  assert.deepEqual(ids(await w.staffCtl.list(root, {})), ['st-a', 'st-b', 'st-none']);
+  assert.deepEqual(scopedBranchFilter(['br-a'], 'br-a'), 'br-a');
+  assert.deepEqual(scopedBranchFilter('ALL', 'br-b'), 'br-b');
+});
+
+await check('e. BRANCH_MANAGER cannot change another branch\'s booking or staff (403); own branch works; cancelling needs bookings:cancel', async () => {
+  const w = world();
+  const bm = await enter(w, BookingsController, 'updateStatus', admin('adm-bm'));
+  await rejects(w.bookings.updateStatus(bm, 'bk-b', { status: 'COMPLETED' } as never), 'BRANCH_SCOPE_FORBIDDEN', 403);
+  assert.equal(w.db.tables.booking!.find((b) => b.id === 'bk-b')!.status, 'CONFIRMED', 'unchanged');
+  assert.equal((await w.bookings.updateStatus(bm, 'bk-a', { status: 'COMPLETED' } as never)).status, 'COMPLETED');
+  await rejects(w.bookings.updateStatus(bm, 'bk-a', { status: 'CANCELLED', reason: 'x' } as never), 'FORBIDDEN', 403);
+  const staffU = await enter(w, StaffController, 'update', admin('adm-bm'));
+  await rejects(w.staffCtl.update(staffU, 'st-b', { specialtyAr: 'x' } as never), 'BRANCH_SCOPE_FORBIDDEN', 403);
+  await rejects(w.staffCtl.update(staffU, 'st-a', { branchId: 'br-b' } as never), 'BRANCH_SCOPE_FORBIDDEN', 403);
+  await rejects(w.staffCtl.get(await enter(w, StaffController, 'get', admin('adm-bm')), 'st-b'), 'BRANCH_SCOPE_FORBIDDEN', 403);
+  // deactivate needs staff:deactivate, which BRANCH_MANAGER lacks: the guard refuses before the controller runs.
+  await rejects(enter(w, StaffController, 'deactivate', admin('adm-bm')), 'FORBIDDEN', 403);
+  // MANAGEMENT limited to br-a cannot create staff in br-b.
+  w.assign('adm-2', 'MANAGEMENT', 'br-a');
+  const mg = await enter(w, StaffController, 'create', admin('adm-2'));
+  await rejects(w.staffCtl.create(mg, { nameAr: 'جديدة', branchId: 'br-b', serviceIds: [] } as never), 'BRANCH_SCOPE_FORBIDDEN', 403);
+});
+
+// ───────────── Role assignments (g, h, k) ─────────────
+
+await check('g. assigning a role audits ROLE_ASSIGNED; list shows it; rules: admin only, BRANCH_MANAGER needs a branch, SYSTEM_ADMIN none', async () => {
+  const w = world();
+  const root = admin('adm-root');
+  const a = await w.roles.assign(root, 'adm-2', Object.assign(new AssignRoleDto(), { roleId: roleSeedId('SUPERVISOR'), branchId: 'br-b' }));
+  assert.deepEqual([a.roleKey, a.roleNameAr, a.branchId, a.branchNameAr, a.assignedByUserId], ['SUPERVISOR', 'المشرف', 'br-b', 'فرع الجنوب', 'adm-root']);
+  const audit = w.db.tables.auditLog!.filter((x) => x.action === 'ROLE_ASSIGNED');
+  assert.deepEqual(audit.map((x) => [x.entityType, x.entityId, x.actorUserId, x.after]), [['ROLE_ASSIGNMENT', a.id, 'adm-root', { userId: 'adm-2', roleKey: 'SUPERVISOR', branchId: 'br-b' }]]);
+  const listed = await w.roles.listUserRoles('adm-2');
+  assert.deepEqual([listed.legacyFullAccess, listed.assignments.map((x) => x.id)], [false, [a.id]]);
+  assert.equal((await w.roles.listUserRoles('adm-root')).legacyFullAccess, true);
+  await rejects(w.roles.assign(root, 'usr-staff', { roleId: roleSeedId('SUPERVISOR') }), 'USER_NOT_ADMIN', 409);
+  await rejects(w.roles.assign(root, 'nobody', { roleId: roleSeedId('SUPERVISOR') }), 'USER_NOT_FOUND', 404);
+  await rejects(w.roles.assign(root, 'adm-2', { roleId: 'role_nope' }), 'ROLE_NOT_FOUND', 404);
+  await rejects(w.roles.assign(root, 'adm-2', { roleId: roleSeedId('BRANCH_MANAGER') }), 'ROLE_BRANCH_REQUIRED', 400);
+  await rejects(w.roles.assign(root, 'adm-2', { roleId: roleSeedId('SYSTEM_ADMIN'), branchId: 'br-a' }), 'ROLE_BRANCH_NOT_ALLOWED', 400);
+  await rejects(w.roles.assign(root, 'adm-2', { roleId: roleSeedId('SUPERVISOR'), branchId: 'br-zz' }), 'BRANCH_NOT_FOUND', 400);
+  await rejects(w.roles.assign(root, 'adm-2', { roleId: roleSeedId('SUPERVISOR'), branchId: 'br-b' }), 'ROLE_ALREADY_ASSIGNED', 409);
+  const u = await w.roles.updateBranch(root, 'adm-2', a.id, { branchId: 'br-a' });
+  assert.equal(u.branchId, 'br-a');
+  assert.deepEqual(w.db.tables.auditLog!.filter((x) => x.action === 'ROLE_UPDATED').map((x) => [x.before, x.after]),
+    [[{ branchId: 'br-b' }, { userId: 'adm-2', roleKey: 'SUPERVISOR', branchId: 'br-a' }]]);
+  assert.equal(w.db.tables.user!.length, 8, 'no user created or changed');
+});
+
+await check('h. removing a role audits ROLE_REMOVED; the last assignment cannot be removed (it would grant full access)', async () => {
+  const w = world();
+  const root = admin('adm-root');
+  const multi = await w.roles.listUserRoles('adm-multi');
+  const cs = multi.assignments.find((x) => x.roleKey === 'CUSTOMER_SERVICE')!;
+  const after = await w.roles.remove(root, 'adm-multi', cs.id);
+  assert.deepEqual(after.assignments.map((x) => x.roleKey), ['ACCOUNTANT']);
+  assert.deepEqual(w.db.tables.auditLog!.filter((x) => x.action === 'ROLE_REMOVED').map((x) => x.before), [{ userId: 'adm-multi', roleKey: 'CUSTOMER_SERVICE', branchId: null }]);
+  await rejects(w.roles.remove(root, 'adm-multi', after.assignments[0]!.id), 'ROLE_LAST_ASSIGNMENT', 409);
+  await rejects(w.roles.remove(root, 'adm-acc', cs.id), 'ROLE_ASSIGNMENT_NOT_FOUND', 404);
+  // The removed role's permissions are gone on the next request (the guard reads assignments live).
+  await rejects(enter(w, ReviewsController, 'moderate', admin('adm-multi')), 'FORBIDDEN', 403);
+});
+
+await check('lockout protection: the last active full administrator cannot be limited or lose SYSTEM_ADMIN', async () => {
+  const w = world();
+  const root = admin('adm-root');
+  // adm-root and adm-2 are legacy full admins. Limiting adm-2 is fine (adm-root remains).
+  await w.roles.assign(root, 'adm-2', { roleId: roleSeedId('ACCOUNTANT') });
+  // Limiting adm-root now would leave no full administrator.
+  await rejects(w.roles.assign(root, 'adm-root', { roleId: roleSeedId('ACCOUNTANT') }), 'ROLE_LAST_SYSTEM_ADMIN', 409);
+  // Giving adm-root an explicit SYSTEM_ADMIN keeps full access.
+  const sys = await w.roles.assign(root, 'adm-root', { roleId: roleSeedId('SYSTEM_ADMIN') });
+  const acc = await w.roles.assign(root, 'adm-root', { roleId: roleSeedId('ACCOUNTANT') });
+  await rejects(w.roles.remove(root, 'adm-root', sys.id), 'ROLE_LAST_SYSTEM_ADMIN', 409);
+  assert.ok(acc.id);
+  // Once another full administrator exists, the SYSTEM_ADMIN assignment can go.
+  w.db.tables.user!.push({ id: 'adm-new', name: 'جديدة', role: 'ADMIN', active: true });
+  await w.roles.remove(root, 'adm-root', sys.id);
+  assert.deepEqual((await w.roles.listUserRoles('adm-root')).assignments.map((x) => x.roleKey), ['ACCOUNTANT']);
+});
+
+await check('k. two admins assign the same role at once: exactly one assignment, the other gets ROLE_ALREADY_ASSIGNED', async () => {
+  const w = world();
+  const dto = { roleId: roleSeedId('SUPERVISOR'), branchId: null };
+  const both = await Promise.allSettled([w.roles.assign(admin('adm-root'), 'adm-2', dto), w.roles.assign(admin('adm-root'), 'adm-2', { ...dto })]);
+  assert.equal(both.filter((s) => s.status === 'fulfilled').length, 1);
+  const failed = both.find((s) => s.status === 'rejected') as PromiseRejectedResult;
+  assert.equal((failed.reason as { getResponse: () => { error: { code: string } } }).getResponse().error.code, 'ROLE_ALREADY_ASSIGNED');
+  assert.equal(w.db.tables.roleAssignment!.filter((r) => r.userId === 'adm-2').length, 1);
+  assert.equal(w.db.tables.auditLog!.filter((x) => x.action === 'ROLE_ASSIGNED').length, 1);
+});
+
+await check('catalog endpoints: roles with permission keys (seed order), permissions grouped by resource', async () => {
+  const w = world();
+  const roles = await w.roles.listRoles();
+  assert.deepEqual(roles.map((r) => r.key), ROLES.map((r) => r.key));
+  assert.equal(roles[0]!.permissions.length, 63);
+  assert.ok(roles.every((r) => r.system));
+  const groups = await w.roles.listPermissions();
+  assert.equal(groups.reduce((n, g) => n + g.permissions.length, 0), 63);
+  assert.deepEqual(groups.find((g) => g.resource === 'payments')!.permissions.map((p) => p.key), ['payments:read', 'payments:confirm', 'payments:reject']);
+  assert.equal(groups.find((g) => g.resource === 'bookings')!.permissions[0]!.descriptionAr, 'عرض الحجوزات');
+});
+
+await check('routes and validation: catalog needs roles:read, writes need roles:assign; body validated', async () => {
+  const r = new Reflector();
+  const meta = (cls: { prototype: object }, h: string, key: string) =>
+    r.getAllAndOverride(key, [(cls.prototype as unknown as Record<string, () => void>)[h]!, cls as never]);
+  for (const h of ['listRoles', 'listPermissions']) assert.deepEqual(meta(RbacCatalogController, h, PERMISSIONS_KEY), ['roles:read']);
+  assert.deepEqual(meta(UserRolesController, 'list', PERMISSIONS_KEY), ['roles:read']);
+  for (const h of ['assign', 'update', 'remove']) assert.deepEqual(meta(UserRolesController, h, PERMISSIONS_KEY), ['roles:assign']);
+  for (const cls of [RbacCatalogController, UserRolesController]) assert.deepEqual(Reflect.getMetadata(ROLES_KEY, cls), ['ADMIN']);
+  const run = (v: unknown) => Promise.resolve().then(() => appValidationPipe.transform(v, { type: 'body', metatype: AssignRoleDto as never }));
+  for (const bad of [{}, { roleId: '' }, { roleId: 'r', branchId: 5 }, { roleId: 'r', userId: 'x' }]) await assert.rejects(run(bad), JSON.stringify(bad));
+  await run({ roleId: 'r' });
+  await run({ roleId: 'r', branchId: null });
+});
+
+console.log(`\n${passed} checks passed`);

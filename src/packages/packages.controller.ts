@@ -11,6 +11,7 @@ import {
 import { CreatePackageDto, ReorderPackagesDto, UpdatePackageDto } from './dto/package-write.dto.js';
 import { PackageAdminDto, PackageDto } from './dto/package.dto.js';
 import { PackagesService } from './packages.service.js';
+import { Permissions } from '../rbac/permissions.decorator.js';
 
 /**
  * Service packages. Visitors see active packages whose services are all available (service active AND its
@@ -46,6 +47,7 @@ export class PackagesController {
    * PACKAGE_ORIGINAL_PRICE_INVALID, PACKAGE_HAS_INACTIVE_SERVICES (details.unavailableServiceIds) when created active.
    * 409 PACKAGE_SLUG_TAKEN.
    */
+  @Permissions('packages:create')
   @Roles('ADMIN')
   @Post()
   @ApiCreatedResponse({ type: PackageAdminDto })
@@ -57,6 +59,7 @@ export class PackagesController {
   }
 
   /** Full order of all packages; `ids` must be exactly every package id (else 400 PACKAGE_ORDER_MISMATCH). */
+  @Permissions('packages:update')
   @Roles('ADMIN')
   @Put('order')
   @ApiOkResponse({ type: [PackageAdminDto] })
@@ -70,6 +73,7 @@ export class PackagesController {
    * Partial update by id. `serviceIds` replaces the ordered list atomically. Activating (or changing services of a
    * package that ends up active) requires every service to be available. Same 400/409 codes as create, plus 404.
    */
+  @Permissions('packages:update')
   @Roles('ADMIN')
   @Patch(':id')
   @ApiOkResponse({ type: PackageAdminDto })
