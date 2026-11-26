@@ -48,6 +48,12 @@ export class FakePrisma {
       const value = row[key];
       if (cond === null) return value === null || value === undefined;
       if (cond instanceof Date || typeof cond !== 'object') return sameValue(value, cond);
+      if ('contains' in cond) {
+        // Prisma string contains; mode: 'insensitive' compares lower-cased (W2-F4 admin search).
+        if (typeof value !== 'string') return false;
+        const ci = cond.mode === 'insensitive';
+        return (ci ? value.toLowerCase() : value).includes(ci ? String(cond.contains).toLowerCase() : String(cond.contains));
+      }
       if ('gte' in cond || 'lte' in cond || 'lt' in cond || 'gt' in cond || 'not' in cond || 'in' in cond) {
         if ('gte' in cond && !(value != null && cmp(value, cond.gte) >= 0)) return false;
         if ('gt' in cond && !(value != null && cmp(value, cond.gt) > 0)) return false;

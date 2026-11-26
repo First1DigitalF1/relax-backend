@@ -1,5 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { Type } from 'class-transformer';
+import { IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { Trim } from '../../common/validation.js';
 
 export class AssignRoleDto {
   @ApiProperty() @IsString() @MinLength(1) @MaxLength(64) roleId!: string;
@@ -53,4 +55,33 @@ export class UserRolesDto {
   @ApiProperty() userId!: string;
   @ApiProperty() legacyFullAccess!: boolean;
   @ApiProperty({ type: [RoleAssignmentDto] }) assignments!: RoleAssignmentDto[];
+}
+
+// ───────────── Admin accounts and own permissions ─────────────
+
+export class AdminUsersQueryDto {
+  @ApiPropertyOptional({ enum: ['ADMIN'], description: 'Only ADMIN accounts are listed (the only supported value)' })
+  @IsOptional()
+  @IsIn(['ADMIN'])
+  role?: 'ADMIN';
+  @ApiPropertyOptional({ description: 'Matches name or email (case-insensitive)' }) @IsOptional() @Trim() @IsString() @MaxLength(100) q?: string;
+  @ApiPropertyOptional({ default: 1 }) @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(10_000) page?: number;
+  @ApiPropertyOptional({ default: 50, maximum: 200 }) @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(200) limit?: number;
+}
+
+export class AdminUserDto {
+  @ApiProperty() id!: string;
+  @ApiProperty() name!: string;
+  @ApiProperty({ type: String, nullable: true }) email!: string | null;
+  @ApiProperty({ enum: ['ADMIN'] }) role!: 'ADMIN';
+  @ApiProperty() active!: boolean;
+  @ApiProperty() createdAt!: string;
+}
+
+/** The caller's own access. ADMIN without assignment: roles ["SYSTEM_ADMIN"], permissions ["*"]. STAFF/CLIENT: empty. */
+export class MyPermissionsDto {
+  @ApiProperty() userId!: string;
+  @ApiProperty({ enum: ['ADMIN', 'STAFF', 'CLIENT'] }) role!: string;
+  @ApiProperty({ type: [String] }) roles!: string[];
+  @ApiProperty({ type: [String] }) permissions!: string[];
 }

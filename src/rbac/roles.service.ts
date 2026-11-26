@@ -5,7 +5,18 @@ import { AppException } from '../common/app.exception.js';
 import { ErrorCode } from '../common/error-codes.js';
 import { Prisma, type RoleAssignment } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import type { AssignRoleDto, PermissionGroupDto, RoleAssignmentDto, RoleDto, UpdateRoleAssignmentDto, UserRolesDto } from './dto/rbac.dto.js';
+import type {
+  AdminUserDto,
+  AdminUsersQueryDto,
+  AssignRoleDto,
+  MyPermissionsDto,
+  PermissionGroupDto,
+  RoleAssignmentDto,
+  RoleDto,
+  UpdateRoleAssignmentDto,
+  UserRolesDto,
+} from './dto/rbac.dto.js';
+import { loadAdminAccess } from './access-loader.js';
 import { PERMISSIONS, ROLES, SYSTEM_ADMIN, type RoleDef } from './permissions.js';
 
 type Tx = Prisma.TransactionClient;
@@ -151,6 +162,40 @@ export class RolesService {
       });
     });
     return this.listUserRoles(userId);
+  }
+
+  /** ADMIN accounts for the role-assignment picker (no secrets: id, name, email, active, createdAt). */
+  async listAdmins(q: AdminUsersQueryDto): Promise<AdminUserDto[]> {
+    const page = q.page ?? 1;
+    const limit = q.limit ?? 50;
+    const term = q.q?.trim();
+    const rows = await this.prisma.user.findMany({
+      where: {
+        role: 'ADMIN',
+        ...(term ? { OR: [{ name: { contains: term, mode: 'insensitive' } }, { email: { contains: term, mode: 'insensitive' } }] } : {}),
+      },
+      select: { id: true, name: true, email: true, role: true, active: true, createdAt: true },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      skip: (page - 1) * limit,
+      take: limit,
+    });
+    return rows.map((u) => ({ id: u.id, name: u.name, email: u.email ?? null, role: 'ADMIN', active: u.active, createdAt: u.createdAt.toISOString() }));
+  }
+
+  /**
+   * The caller's own access, for any signed-in account (no roles:read needed). Legacy ADMIN (no assignment):
+   * roles ["SYSTEM_ADMIN"], permissions ["*"]. STAFF / CLIENT: no admin roles or permissions.
+   */
+  async myPermissions(user: AuthUser): Promise<MyPermissionsDto> {
+    if (user.role !== 'ADMIN') return { userId: user.id, role: user.role, roles: [], permissions: [] };
+    const access = await loadAdminAccess(this.prisma, user.id);
+    if (access.legacy) return { userId: user.id, role: user.role, roles: [SYSTEM_ADMIN], permissions: ['*'] };
+    return {
+      userId: user.id,
+      role: user.role,
+      roles: [...new Set(access.grants.map((g) => g.roleKey))].sort(),
+      permissions: [...new Set(access.grants.flatMap((g) => [...g.permissions]))].sort(),
+    };
   }
 
   // ───────────── Internals ─────────────

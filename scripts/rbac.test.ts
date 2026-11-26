@@ -29,7 +29,10 @@ import { AssignRoleDto } from '../src/rbac/dto/rbac.dto.js';
 import { PermissionGuard } from '../src/rbac/permission.guard.js';
 import { PERMISSIONS_KEY } from '../src/rbac/permissions.decorator.js';
 import { ALL_PERMISSION_KEYS, PERMISSIONS, ROLES, permissionSeedId, roleSeedId, type PermissionKey } from '../src/rbac/permissions.js';
-import { RbacCatalogController, UserRolesController } from '../src/rbac/roles.controller.js';
+import { AdminUsersController, MyPermissionsController, RbacCatalogController, UserRolesController } from '../src/rbac/roles.controller.js';
+import { AdminUsersQueryDto } from '../src/rbac/dto/rbac.dto.js';
+import { AuthGuard } from '../src/auth/auth.guard.js';
+import { JwtService } from '@nestjs/jwt';
 import { RolesService } from '../src/rbac/roles.service.js';
 import { ReviewsController } from '../src/reviews/reviews.controller.js';
 import { StaffScheduleService } from '../src/staff/staff-schedule.service.js';
@@ -120,6 +123,7 @@ function world() {
     { id: 'usr-staff', name: 'أخصائية', role: 'STAFF', active: true },
     { id: 'cust-1', name: 'نورة', role: 'CLIENT', active: true },
   );
+  for (const u of db.tables.user!) u.createdAt ??= new Date('2026-11-20T08:00:00Z');
   db.tables.staff!.push(
     { id: 'st-a', userId: 'usr-staff', nameAr: 'مريم', branchId: 'br-a', active: true, commissionRate: D(30), createdAt: new Date(), updatedAt: new Date() },
     { id: 'st-b', userId: null, nameAr: 'هند', branchId: 'br-b', active: true, commissionRate: D(25), createdAt: new Date(), updatedAt: new Date() },
@@ -239,7 +243,7 @@ await check('a/j. every ADMIN route has @Permissions, and a legacy admin (no ass
       assert.equal(await w.guard.canActivate(ctx(cls, m, admin('adm-root'))), true, `${name}.${m}`);
     }
   }
-  assert.equal(adminRoutes, 76, '70 annotated F1–F7/W2 routes + 6 role routes');
+  assert.equal(adminRoutes, 77, '70 annotated F1–F7/W2 routes + 6 role routes + GET /users');
 });
 
 await check('b. ACCOUNTANT: payments confirm/reject and commission payouts allowed; staff:update, roles and reviews denied', async () => {
@@ -435,6 +439,93 @@ await check('routes and validation: catalog needs roles:read, writes need roles:
   for (const bad of [{}, { roleId: '' }, { roleId: 'r', branchId: 5 }, { roleId: 'r', userId: 'x' }]) await assert.rejects(run(bad), JSON.stringify(bad));
   await run({ roleId: 'r' });
   await run({ roleId: 'r', branchId: null });
+});
+
+// ───────────── Admin accounts and own permissions ─────────────
+
+await check('a. GET /users?role=ADMIN: ADMIN accounts only, no secrets, sorted by name, paginated (default 50, max 200)', async () => {
+  const w = world();
+  w.db.tables.user!.find((u) => u.id === 'adm-root')!.passwordHash = 'argon2-hash';
+  w.db.tables.user!.find((u) => u.id === 'adm-root')!.email = 'root@relax.test';
+  const all = await w.roles.listAdmins({});
+  assert.deepEqual(all.map((u) => u.id).sort(), ['adm-2', 'adm-acc', 'adm-bm', 'adm-cs', 'adm-multi', 'adm-root']);
+  assert.ok(all.every((u) => u.role === 'ADMIN'));
+  assert.deepEqual(Object.keys(all[0]!).sort(), ['active', 'createdAt', 'email', 'id', 'name', 'role']);
+  assert.ok(!JSON.stringify(all).includes('argon2-hash') && !JSON.stringify(all).includes('tokenVersion'), 'no secrets');
+  const names = all.map((u) => u.name);
+  assert.deepEqual(names, [...names].sort(), 'sorted by name');
+  const p1 = await w.roles.listAdmins({ limit: 4, page: 1 });
+  const p2 = await w.roles.listAdmins({ limit: 4, page: 2 });
+  assert.deepEqual([p1.length, p2.length], [4, 2]);
+  assert.deepEqual([...p1, ...p2].map((u) => u.id), all.map((u) => u.id));
+  const run = (v: unknown) => Promise.resolve().then(() => appValidationPipe.transform(v, { type: 'query', metatype: AdminUsersQueryDto as never }));
+  for (const bad of [{ role: 'STAFF' }, { role: 'CLIENT' }, { limit: '201' }, { page: '0' }, { q: 'x'.repeat(101) }, { other: '1' }]) {
+    await assert.rejects(run(bad), JSON.stringify(bad).slice(0, 40));
+  }
+  const ok = (await run({ role: 'ADMIN', limit: '200', page: '2', q: ' نورة ' })) as AdminUsersQueryDto;
+  assert.deepEqual([ok.limit, ok.page, ok.q], [200, 2, 'نورة']);
+});
+
+await check('b. search by name or email (case-insensitive); customers never listed', async () => {
+  const w = world();
+  w.db.tables.user!.find((u) => u.id === 'adm-acc')!.email = 'Finance@Relax.test';
+  assert.deepEqual((await w.roles.listAdmins({ q: 'محاسبة' })).map((u) => u.id), ['adm-acc']);
+  assert.deepEqual((await w.roles.listAdmins({ q: 'finance@relax' })).map((u) => u.id), ['adm-acc']);
+  assert.deepEqual((await w.roles.listAdmins({ q: 'مديرة' })).map((u) => u.id).sort(), ['adm-2', 'adm-bm', 'adm-root']);
+  assert.deepEqual(await w.roles.listAdmins({ q: 'نورة' }), []);
+});
+
+await check('c/d. /users: STAFF and CLIENT refused by @Roles (403); ADMIN without roles:read refused by the PermissionGuard (403)', async () => {
+  const w = world();
+  for (const u of w.db.tables.user!) Object.assign(u, { mustChangePassword: false, tokenVersion: 0 });
+  const jwt = new JwtService({ secret: 'x'.repeat(40) });
+  const auth = new AuthGuard(jwt, new Reflector(), w.db as never);
+  const call = async (sub: string, role: string) => {
+    const token = await jwt.signAsync({ sub, role });
+    const req = { headers: { authorization: 'Bearer ' + token } } as { headers: Record<string, string>; user?: AuthUser };
+    const c = { getHandler: () => AdminUsersController.prototype.list, getClass: () => AdminUsersController, switchToHttp: () => ({ getRequest: () => req }) } as unknown as ExecutionContext;
+    await auth.canActivate(c);
+    await w.guard.canActivate(c);
+    return req.user;
+  };
+  await rejects(call('usr-staff', 'STAFF'), 'FORBIDDEN', 403);
+  await rejects(call('cust-1', 'CLIENT'), 'FORBIDDEN', 403);
+  for (const id of ['adm-acc', 'adm-cs', 'adm-bm']) await rejects(call(id, 'ADMIN'), 'FORBIDDEN', 403);
+  assert.equal((await call('adm-root', 'ADMIN'))?.id, 'adm-root', 'legacy admin');
+  w.assign('adm-2', 'MANAGEMENT');
+  assert.equal((await call('adm-2', 'ADMIN'))?.id, 'adm-2', 'MANAGEMENT has roles:read');
+  assert.deepEqual(Reflect.getMetadata(PERMISSIONS_KEY, AdminUsersController.prototype.list), ['roles:read']);
+});
+
+await check('e. /me/permissions: ADMIN without assignment -> roles ["SYSTEM_ADMIN"], permissions ["*"]', async () => {
+  const w = world();
+  assert.deepEqual(await w.roles.myPermissions(admin('adm-root')), { userId: 'adm-root', role: 'ADMIN', roles: ['SYSTEM_ADMIN'], permissions: ['*'] });
+});
+
+await check('f/g. /me/permissions: ACCOUNTANT -> its 7 permissions; multi-role -> union; branch-limited role included', async () => {
+  const w = world();
+  const acc = await w.roles.myPermissions(admin('adm-acc'));
+  assert.deepEqual([acc.roles, acc.permissions], [['ACCOUNTANT'], ['bookings:read', 'commissions:pay', 'commissions:read', 'payments:confirm', 'payments:read', 'payments:reject', 'reports:read']]);
+  const multi = await w.roles.myPermissions(admin('adm-multi'));
+  assert.deepEqual(multi.roles, ['ACCOUNTANT', 'CUSTOMER_SERVICE']);
+  const union = [...new Set([...ROLES.find((r) => r.key === 'ACCOUNTANT')!.permissions, ...ROLES.find((r) => r.key === 'CUSTOMER_SERVICE')!.permissions])].sort();
+  assert.deepEqual(multi.permissions, union);
+  const bm = await w.roles.myPermissions(admin('adm-bm'));
+  assert.deepEqual(bm.roles, ['BRANCH_MANAGER']);
+  assert.ok(!bm.permissions.includes('*') && bm.permissions.includes('staff:update'));
+});
+
+await check('h/i. /me/permissions as STAFF or CLIENT: empty (no 403); the route needs no role and no roles:read', async () => {
+  const w = world();
+  w.db.queries = 0;
+  assert.deepEqual(await w.roles.myPermissions({ id: 'usr-staff', role: 'STAFF' }), { userId: 'usr-staff', role: 'STAFF', roles: [], permissions: [] });
+  assert.deepEqual(await w.roles.myPermissions({ id: 'cust-1', role: 'CLIENT' }), { userId: 'cust-1', role: 'CLIENT', roles: [], permissions: [] });
+  assert.equal(w.db.queries, 0, 'no role lookup for non-admins');
+  assert.equal(Reflect.getMetadata(ROLES_KEY, MyPermissionsController), undefined, 'any signed-in account');
+  assert.equal(Reflect.getMetadata(PERMISSIONS_KEY, MyPermissionsController.prototype.get), undefined, 'no permission needed');
+  for (const u of [{ id: 'usr-staff', role: 'STAFF' }, { id: 'cust-1', role: 'CLIENT' }, admin('adm-cs')] as AuthUser[]) {
+    assert.equal(await w.guard.canActivate(ctx(MyPermissionsController, 'get', u)), true, u.id);
+  }
 });
 
 console.log(`\n${passed} checks passed`);

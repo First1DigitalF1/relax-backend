@@ -1,8 +1,18 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiConflictResponse, ApiCreatedResponse, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { CurrentUser, Roles, type AuthUser } from '../auth/auth.decorators.js';
 import { ApiAuthErrors, ApiNotFoundError, ApiValidationError, ErrorResponseDto } from '../common/swagger.js';
-import { AssignRoleDto, PermissionGroupDto, RoleAssignmentDto, RoleDto, UpdateRoleAssignmentDto, UserRolesDto } from './dto/rbac.dto.js';
+import {
+  AdminUserDto,
+  AdminUsersQueryDto,
+  AssignRoleDto,
+  MyPermissionsDto,
+  PermissionGroupDto,
+  RoleAssignmentDto,
+  RoleDto,
+  UpdateRoleAssignmentDto,
+  UserRolesDto,
+} from './dto/rbac.dto.js';
 import { Permissions } from './permissions.decorator.js';
 import { RolesService } from './roles.service.js';
 
@@ -78,5 +88,36 @@ export class UserRolesController {
   @ApiConflictResponse({ type: ErrorResponseDto, description: 'ROLE_LAST_ASSIGNMENT, ROLE_LAST_SYSTEM_ADMIN' })
   remove(@CurrentUser() actor: AuthUser, @Param('userId') userId: string, @Param('assignmentId') assignmentId: string): Promise<UserRolesDto> {
     return this.roles.remove(actor, userId, assignmentId);
+  }
+}
+
+/** W2-F4: ADMIN accounts (for assigning roles). Never returns password hashes or tokens. */
+@ApiTags('rbac')
+@Roles('ADMIN')
+@ApiAuthErrors()
+@Controller('users')
+export class AdminUsersController {
+  constructor(private readonly roles: RolesService) {}
+
+  @Permissions('roles:read')
+  @Get()
+  @ApiOkResponse({ type: [AdminUserDto] })
+  @ApiValidationError()
+  list(@Query() query: AdminUsersQueryDto): Promise<AdminUserDto[]> {
+    return this.roles.listAdmins(query);
+  }
+}
+
+/** W2-F4: the caller's own roles and permissions. Any signed-in account; no roles:read needed. */
+@ApiTags('rbac')
+@ApiAuthErrors()
+@Controller('me/permissions')
+export class MyPermissionsController {
+  constructor(private readonly roles: RolesService) {}
+
+  @Get()
+  @ApiOkResponse({ type: MyPermissionsDto })
+  get(@CurrentUser() user: AuthUser): Promise<MyPermissionsDto> {
+    return this.roles.myPermissions(user);
   }
 }
