@@ -7,6 +7,7 @@ import { ApiAuthErrors, ApiNotFoundError, ApiRateLimitError, ApiValidationError,
 import { Trim } from '../common/validation.js';
 import type { WalletSummaryDto } from '../wallet/wallet.service.js';
 import { GiftCardsService, type CreatedGiftCardDto, type GiftCardDto, type GiftCardStatus } from './gift-cards.service.js';
+import { Permissions } from '../rbac/permissions.decorator.js';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const STATUSES = ['ACTIVE', 'REDEEMED', 'EXPIRED', 'CANCELLED'] as const;
@@ -39,6 +40,7 @@ export class RedeemGiftCardDto {
 export class GiftCardsController {
   constructor(private readonly cards: GiftCardsService) {}
 
+  @Permissions('gift-cards:read')
   @Get()
   @ApiOkResponse({ description: 'Newest first, at most 200; optional status filter. Codes are never listed (last 4 only).' })
   @ApiValidationError()
@@ -47,6 +49,7 @@ export class GiftCardsController {
   }
 
   /** Returns the full code ONCE; only its hash is stored. Errors: VALIDATION_FAILED, INVALID_DATE_RANGE (400). */
+  @Permissions('gift-cards:create')
   @Post()
   @ApiCreatedResponse({ description: 'The card and its full code (shown this one time only)' })
   @ApiValidationError()
@@ -54,6 +57,7 @@ export class GiftCardsController {
     return this.cards.create(actor, dto);
   }
 
+  @Permissions('gift-cards:update')
   @Patch(':id')
   @ApiOkResponse({ description: 'The updated card' })
   @ApiValidationError()
@@ -63,6 +67,7 @@ export class GiftCardsController {
     return this.cards.update(actor, id, dto);
   }
 
+  @Permissions('gift-cards:cancel')
   @Post(':id/cancel')
   @HttpCode(200)
   @ApiOkResponse({ description: 'The cancelled card' })

@@ -4,6 +4,7 @@ import { CurrentUser, Roles, type AuthUser } from '../auth/auth.decorators.js';
 import { ApiAuthErrors, ApiNotFoundError, ApiValidationError, ErrorResponseDto } from '../common/swagger.js';
 import { AdminPaymentDto, AdminPaymentQueryDto, PaymentDto, RejectPaymentDto, SubmitPaymentDto } from './dto/payment.dto.js';
 import { PaymentsService } from './payments.service.js';
+import { Permissions } from '../rbac/permissions.decorator.js';
 
 /** P5: the caller's own booking payments (CLIENT). */
 @ApiTags('payments')
@@ -38,12 +39,14 @@ export class MyPaymentsController {
 export class PaymentsController {
   constructor(private readonly payments: PaymentsService) {}
 
+  @Permissions('payments:read')
   @Get()
   @ApiOkResponse({ type: [AdminPaymentDto] })
   list(@Query() query: AdminPaymentQueryDto): Promise<AdminPaymentDto[]> {
     return this.payments.list(query);
   }
 
+  @Permissions('payments:read')
   @Get(':id')
   @ApiOkResponse({ type: AdminPaymentDto })
   @ApiNotFoundError('PAYMENT_NOT_FOUND')
@@ -51,6 +54,7 @@ export class PaymentsController {
     return this.payments.get(id);
   }
 
+  @Permissions('payments:confirm')
   @Post(':id/confirm')
   @HttpCode(200)
   @ApiOkResponse({ type: AdminPaymentDto })
@@ -60,6 +64,7 @@ export class PaymentsController {
     return this.payments.confirm(user, id);
   }
 
+  @Permissions('payments:reject')
   @Post(':id/reject')
   @HttpCode(200)
   @ApiOkResponse({ type: AdminPaymentDto })

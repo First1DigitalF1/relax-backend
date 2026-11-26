@@ -4,6 +4,7 @@ import { Public, Roles } from '../auth/auth.decorators.js';
 import { ApiAuthErrors, ApiNotFoundError, ApiValidationError, ErrorResponseDto } from '../common/swagger.js';
 import { AvailabilityService } from './availability.service.js';
 import { AvailabilityQueryDto, AvailabilityResponseDto, BranchHoursRangeDto, SetBranchHoursDto } from './dto/availability.dto.js';
+import { Permissions } from '../rbac/permissions.decorator.js';
 
 /** P3: public booking slots. Staff identities are never exposed (no public staff directory). */
 @ApiTags('availability')
@@ -30,6 +31,7 @@ export class AvailabilityController {
 export class BranchHoursController {
   constructor(private readonly availability: AvailabilityService) {}
 
+  @Permissions('branches:read')
   @Get()
   @ApiOkResponse({ type: [BranchHoursRangeDto] })
   @ApiNotFoundError('BRANCH_NOT_FOUND')
@@ -37,6 +39,7 @@ export class BranchHoursController {
     return this.availability.getBranchHours(branchId);
   }
 
+  @Permissions('branches:update')
   @Put()
   @ApiOkResponse({ type: [BranchHoursRangeDto] })
   @ApiValidationError()

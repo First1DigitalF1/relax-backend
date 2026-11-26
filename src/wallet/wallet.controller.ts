@@ -6,6 +6,7 @@ import { ApiAuthErrors, ApiNotFoundError, ApiValidationError } from '../common/s
 import { Trim } from '../common/validation.js';
 import { MAX_MONEY_SAR } from '../pricing/pricing-engine.js';
 import { WalletService, type WalletSummaryDto } from './wallet.service.js';
+import { Permissions } from '../rbac/permissions.decorator.js';
 
 export class WalletCreditDto {
   @ApiProperty({ example: 50, description: 'SAR, > 0, at most 2 decimals' })
@@ -37,6 +38,7 @@ export class MyWalletController {
 export class CustomerWalletController {
   constructor(private readonly wallet: WalletService) {}
 
+  @Permissions('wallet:read')
   @Get()
   @ApiOkResponse({ description: '{ balance, entries (newest 20) }' })
   @ApiNotFoundError('CUSTOMER_NOT_FOUND')
@@ -45,6 +47,7 @@ export class CustomerWalletController {
   }
 
   /** Errors: VALIDATION_FAILED (400), CUSTOMER_NOT_FOUND (404). Audited as WALLET_CREDITED. */
+  @Permissions('wallet:credit')
   @Post('credits')
   @ApiCreatedResponse({ description: 'The wallet after the credit: { balance, entries }' })
   @ApiValidationError()

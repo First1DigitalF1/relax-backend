@@ -9,6 +9,7 @@ import {
   UpdateAutomaticDiscountDto,
   type AutomaticDiscountDto,
 } from './dto/automatic-discount.dto.js';
+import { Permissions } from '../rbac/permissions.decorator.js';
 
 /** F4: automatic discounts (offers without a code), ADMIN only. No DELETE: deactivate with PATCH { active: false }. */
 @ApiTags('automatic-discounts')
@@ -18,6 +19,7 @@ import {
 export class AutomaticDiscountsController {
   constructor(private readonly discounts: AutomaticDiscountsService) {}
 
+  @Permissions('offers:read')
   @Get()
   @ApiOkResponse({ description: 'Newest first (at most 200); optional filter: active' })
   @ApiValidationError()
@@ -26,6 +28,7 @@ export class AutomaticDiscountsController {
   }
 
   /** Errors: VALIDATION_FAILED (400), INVALID_DATE_RANGE (400). */
+  @Permissions('offers:create')
   @Post()
   @ApiCreatedResponse({ description: 'The created automatic discount' })
   @ApiValidationError()
@@ -34,6 +37,7 @@ export class AutomaticDiscountsController {
   }
 
   /** Edit, deactivate or reactivate. Errors: as create, plus AUTOMATIC_DISCOUNT_NOT_FOUND (404). */
+  @Permissions('offers:update')
   @Patch(':id')
   @ApiOkResponse({ description: 'The updated automatic discount' })
   @ApiValidationError()

@@ -10,6 +10,7 @@ import {
   UpdateServiceCategoryDto,
 } from './dto/service-category.dto.js';
 import { ServiceCategoriesService } from './service-categories.service.js';
+import { Permissions } from '../rbac/permissions.decorator.js';
 
 /**
  * Service categories. Never deleted (no DELETE route); archive with PATCH `{ active: false }`,
@@ -34,6 +35,7 @@ export class ServiceCategoriesController {
   }
 
   /** Errors: CATEGORY_SLUG_TAKEN (409). */
+  @Permissions('categories:create')
   @Roles('ADMIN')
   @Post()
   @ApiCreatedResponse({ type: ServiceCategoryAdminDto })
@@ -45,6 +47,7 @@ export class ServiceCategoriesController {
   }
 
   /** Full order of all categories; `ids` must be exactly every category id (else 400 CATEGORY_ORDER_MISMATCH). */
+  @Permissions('categories:update')
   @Roles('ADMIN')
   @Put('order')
   @ApiOkResponse({ type: [ServiceCategoryAdminDto] })
@@ -64,6 +67,7 @@ export class ServiceCategoriesController {
     type: ErrorResponseDto,
     description: 'CATEGORY_SLUG_TAKEN, or CATEGORY_HAS_ACTIVE_SERVICES (details: activeServiceCount, activeServiceIds)',
   })
+  @Permissions('categories:update')
   @ApiAuthErrors()
   update(@Param('id') id: string, @Body() dto: UpdateServiceCategoryDto): Promise<ServiceCategoryAdminDto> {
     return this.categories.update(id, dto);

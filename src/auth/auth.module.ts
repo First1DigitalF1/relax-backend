@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
+import { PermissionGuard } from '../rbac/permission.guard.js';
 import { JwtModule } from '@nestjs/jwt';
 import { AuthController } from './auth.controller.js';
 import { AuthGuard } from './auth.guard.js';
@@ -23,6 +24,7 @@ import { MailModule } from '../mail/mail.module.js';
     }),
   ],
   controllers: [AuthController, CustomerAuthController],
-  providers: [AuthService, CustomerAuthService, { provide: APP_GUARD, useClass: AuthGuard }],
+  // Global guards run in this order: AuthGuard (token, live account, @Roles) then PermissionGuard (W2-F4 admin roles).
+  providers: [AuthService, CustomerAuthService, { provide: APP_GUARD, useClass: AuthGuard }, { provide: APP_GUARD, useClass: PermissionGuard }],
 })
 export class AuthModule {}

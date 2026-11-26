@@ -9,6 +9,7 @@ import {
   UpdateServiceHighlightDto,
 } from './dto/service-highlight.dto.js';
 import { ServiceHighlightsService } from './service-highlights.service.js';
+import { Permissions } from '../rbac/permissions.decorator.js';
 
 /**
  * Admin management of a service's benefits (BENEFIT) and home-kit includes (INCLUDE).
@@ -21,6 +22,7 @@ import { ServiceHighlightsService } from './service-highlights.service.js';
 export class ServiceHighlightsController {
   constructor(private readonly highlights: ServiceHighlightsService) {}
 
+  @Permissions('services:update')
   @Post()
   @ApiCreatedResponse({ type: ServiceHighlightDto })
   @ApiValidationError()
@@ -30,6 +32,7 @@ export class ServiceHighlightsController {
   }
 
   /** Edit text/order/active. Deactivate = `{ active: false }`. */
+  @Permissions('services:update')
   @Patch(':id')
   @ApiOkResponse({ type: ServiceHighlightDto })
   @ApiValidationError()
@@ -43,6 +46,7 @@ export class ServiceHighlightsController {
   }
 
   /** Full order for one kind; `ids` must be exactly that kind's highlights (else 400 HIGHLIGHT_ORDER_MISMATCH). */
+  @Permissions('services:update')
   @Put('order')
   @ApiOkResponse({ type: [ServiceHighlightDto] })
   @ApiValidationError()

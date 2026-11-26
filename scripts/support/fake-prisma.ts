@@ -24,7 +24,7 @@ function cmp(a: any, b: any): number {
 export class FakePrisma {
   tables: Tables = {
     user: [], staff: [], staffService: [], staffWeeklyShift: [], staffScheduleException: [], staffTimeOff: [],
-    holiday: [], notification: [], auditLog: [], branch: [], service: [], booking: [], coupon: [], couponRedemption: [], automaticDiscount: [], loyaltyTransaction: [], loyaltySettings: [], walletTransaction: [],
+    holiday: [], notification: [], auditLog: [], branch: [], service: [], booking: [], coupon: [], couponRedemption: [], automaticDiscount: [], loyaltyTransaction: [], loyaltySettings: [], walletTransaction: [], commission: [],
   };
 
   /** Relation resolvers used by where-filters and includes. */
@@ -48,6 +48,12 @@ export class FakePrisma {
       const value = row[key];
       if (cond === null) return value === null || value === undefined;
       if (cond instanceof Date || typeof cond !== 'object') return sameValue(value, cond);
+      if ('contains' in cond) {
+        // Prisma string contains; mode: 'insensitive' compares lower-cased (W2-F4 admin search).
+        if (typeof value !== 'string') return false;
+        const ci = cond.mode === 'insensitive';
+        return (ci ? value.toLowerCase() : value).includes(ci ? String(cond.contains).toLowerCase() : String(cond.contains));
+      }
       if ('gte' in cond || 'lte' in cond || 'lt' in cond || 'gt' in cond || 'not' in cond || 'in' in cond) {
         if ('gte' in cond && !(value != null && cmp(value, cond.gte) >= 0)) return false;
         if ('gt' in cond && !(value != null && cmp(value, cond.gt) > 0)) return false;
@@ -106,6 +112,7 @@ export class FakePrisma {
           }
           return 0;
         });
+        if (a.skip) list = list.slice(a.skip);
         if (a.take) list = list.slice(0, a.take);
         return list.map((x) => self.shape(table, x, a.include ?? a.select));
       },
@@ -173,6 +180,12 @@ export class FakePrisma {
         for (const r of list) Object.assign(r, a.data);
         return { count: list.length };
       },
+      async delete(a: Row) {
+        const r = rows().find((x) => self.match(table, x, a.where));
+        if (!r) throw new Error(`${table} not found for delete`);
+        this_tables(self)[table] = rows().filter((x) => x !== r);
+        return r;
+      },
       async deleteMany(a: Row) {
         const keep = rows().filter((x) => !self.match(table, x, a.where));
         const count = rows().length - keep.length;
@@ -205,6 +218,8 @@ export class FakePrisma {
   loyaltySettings = this.model('loyaltySettings', 'lset');
   /** F6: wallet ledger. */
   walletTransaction = this.model('walletTransaction', 'wal');
+  /** W2-F3: staff commissions (earned by the booking/payment services). */
+  commission = this.model('commission', 'com');
 
   /** Row lock used by the services: returns the row if it exists. */
   async $queryRaw(strings: TemplateStringsArray, ...values: unknown[]) {
@@ -234,6 +249,9 @@ const UNIQUE_KEYS: Record<string, string[][]> = {
   loyaltyTransaction: [['bookingId', 'type'], ['paymentId']],
   walletTransaction: [['paymentId'], ['giftCardId']],
   giftCard: [['codeHash']],
+  commission: [['bookingId']],
+  /** W2-F4: like PostgreSQL, NULL branchId never clashes (the migration adds a partial index; the service also checks). */
+  roleAssignment: [['userId', 'roleId', 'branchId']],
 };
 function violatesUnique(rows: Row[], table: string, d: Row): boolean {
   return (UNIQUE_KEYS[table] ?? []).some((key) => key.every((k) => d[k] != null) && rows.some((x) => key.every((k) => x[k] === d[k])));
@@ -251,6 +269,7 @@ function defaults(table: string): Row {
     case 'holiday': return { active: true, branchId: null, nameEn: null };
     case 'notification': return { readAt: null, data: null };
     case 'auditLog': return { before: null, after: null };
+    case 'commission': return { status: 'EARNED', earnedAt: new Date(), paidAt: null, paidByUserId: null };
     default: return {};
   }
 }

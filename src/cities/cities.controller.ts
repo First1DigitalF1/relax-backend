@@ -4,6 +4,7 @@ import { CurrentUser, Public, Roles, type AuthUser } from '../auth/auth.decorato
 import { ApiAuthErrors, ApiNotFoundError, ApiValidationError } from '../common/swagger.js';
 import { CitiesService } from './cities.service.js';
 import { CityDto, CreateCityDto, UpdateCityDto } from './dto/city.dto.js';
+import { Permissions } from '../rbac/permissions.decorator.js';
 
 @ApiTags('cities')
 @Controller('cities')
@@ -29,6 +30,7 @@ export class CitiesController {
     return this.cities.get(id, user);
   }
 
+  @Permissions('cities:create')
   @Roles('ADMIN')
   @Post()
   @ApiCreatedResponse({ type: CityDto })
@@ -38,6 +40,7 @@ export class CitiesController {
     return this.cities.create(dto);
   }
 
+  @Permissions('cities:update')
   @Roles('ADMIN')
   @Patch(':id')
   @ApiOkResponse({ type: CityDto })

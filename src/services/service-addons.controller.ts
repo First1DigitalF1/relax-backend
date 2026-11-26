@@ -9,6 +9,7 @@ import {
   UpdateServiceAddonDto,
 } from './dto/service-addon.dto.js';
 import { ServiceAddonsService } from './service-addons.service.js';
+import { Permissions } from '../rbac/permissions.decorator.js';
 
 /**
  * Admin management of a service's add-ons. No DELETE: deactivate with PATCH `{ active: false }`.
@@ -22,6 +23,7 @@ export class ServiceAddonsController {
   constructor(private readonly addons: ServiceAddonsService) {}
 
   /** All add-ons of the service, inactive included, in display order. */
+  @Permissions('add-ons:read')
   @Get()
   @ApiOkResponse({ type: [ServiceAddonAdminDto] })
   @ApiNotFoundError('SERVICE_NOT_FOUND')
@@ -29,6 +31,7 @@ export class ServiceAddonsController {
     return this.addons.list(serviceId);
   }
 
+  @Permissions('add-ons:create')
   @Post()
   @ApiCreatedResponse({ type: ServiceAddonAdminDto })
   @ApiValidationError()
@@ -38,6 +41,7 @@ export class ServiceAddonsController {
   }
 
   /** Edit names, descriptions, price, duration, order, active. */
+  @Permissions('add-ons:update')
   @Patch(':id')
   @ApiOkResponse({ type: ServiceAddonAdminDto })
   @ApiValidationError()
@@ -51,6 +55,7 @@ export class ServiceAddonsController {
   }
 
   /** Full order; `ids` must be exactly the service's add-ons (else 400 ADDON_ORDER_MISMATCH). */
+  @Permissions('add-ons:update')
   @Put('order')
   @ApiOkResponse({ type: [ServiceAddonAdminDto] })
   @ApiValidationError()
