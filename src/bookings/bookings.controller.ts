@@ -6,6 +6,7 @@ import { BookingsService } from './bookings.service.js';
 import {
   AdminBookingDto,
   AdminBookingQueryDto,
+  BookingQuoteDto,
   CancelBookingDto,
   CreateBookingDto,
   CustomerBookingDto,
@@ -29,6 +30,18 @@ export class BookingsController {
   @ApiConflictResponse({ type: ErrorResponseDto, description: 'BOOKING_SLOT_UNAVAILABLE' })
   create(@CurrentUser() user: AuthUser, @Body() dto: CreateBookingDto): Promise<CustomerBookingDto> {
     return this.bookings.create(user, dto);
+  }
+
+  /** F2: price preview (optional couponCode). Writes nothing and reserves no coupon use; POST /bookings re-checks. */
+  @Roles('CLIENT')
+  @Post('quote')
+  @HttpCode(200)
+  @ApiOkResponse({ type: BookingQuoteDto })
+  @ApiValidationError()
+  @ApiNotFoundError('SERVICE_NOT_FOUND or BRANCH_NOT_FOUND')
+  @ApiConflictResponse({ type: ErrorResponseDto, description: 'BOOKING_SLOT_UNAVAILABLE' })
+  quote(@CurrentUser() user: AuthUser, @Body() dto: CreateBookingDto): Promise<BookingQuoteDto> {
+    return this.bookings.quote(user, dto);
   }
 
   @Roles('ADMIN')

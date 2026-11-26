@@ -6,7 +6,8 @@ import type { AuthUser } from '../auth/auth.decorators.js';
 import { AppException } from '../common/app.exception.js';
 import { ErrorCode } from '../common/error-codes.js';
 import { moneyFromApi, moneyToApi } from '../common/money.js';
-import type { Booking, Payment, Prisma } from '../generated/prisma/client.js';
+import { Prisma, type Booking, type Payment } from '../generated/prisma/client.js';
+import type { PaymentMethod } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { MAX_ORDER_AMOUNT_SAR, validateMoney } from '../pricing/pricing-engine.js';
 import {
@@ -18,6 +19,13 @@ import {
 } from './payment-rules.js';
 import type { AdminPaymentDto, AdminPaymentQueryDto, PaymentDto, SubmitPaymentDto } from './dto/payment.dto.js';
 import type { CustomerContactDto } from '../bookings/dto/booking.dto.js';
+import {
+  creditLoyaltyIfEarned,
+  DEFAULT_MIN_REDEEM_POINTS,
+  DEFAULT_POINT_VALUE_SAR,
+  LOYALTY_SETTINGS_ID,
+} from '../loyalty/loyalty-earning.js';
+import { lockCustomer, pointsBalance, pointsToSar, walletBalance } from '../wallet/ledgers.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -39,38 +47,133 @@ export class PaymentsService {
     @Optional() private readonly notifier?: CustomerNotifier,
   ) {}
 
-  async submit(customer: AuthUser, bookingId: string, dto: SubmitPaymentDto): Promise<PaymentDto> {
-    if (validateMoney(dto.amount, 'amount', { positive: true, max: MAX_ORDER_AMOUNT_SAR }).length > 0) {
-      throw new AppException(ErrorCode.VALIDATION_FAILED, HttpStatus.BAD_REQUEST);
+  /**
+   * P5: CASH / BANK_TRANSFER records are created PENDING for an admin to review (unchanged).
+   * F6: WALLET / LOYALTY_POINTS are internal: the balance is checked and debited and the payment is CONFIRMED in ONE
+   * transaction (booking row locked first, then the customer row), so concurrent spends cannot overdraw a balance or
+   * the booking, and any failure rolls back the payment and the ledger debit together. Internal payments are allowed
+   * next to a pending manual record (which still counts against the outstanding amount).
+   */
+  async submit(customer: AuthUser, bookingId: string, dto: SubmitPaymentDto, now: Date = new Date()): Promise<PaymentDto> {
+    const internal = isInternalMethod(dto.method);
+    if (dto.method === 'LOYALTY_POINTS') {
+      if (dto.points === undefined || dto.amount !== undefined || dto.reference !== undefined) {
+        throw validationFailed([
+          ...(dto.points === undefined ? [{ field: 'points', errors: ['required'] }] : []),
+          ...(dto.amount !== undefined ? [{ field: 'amount', errors: ['notAllowed'] }] : []),
+          ...(dto.reference !== undefined ? [{ field: 'reference', errors: ['notAllowed'] }] : []),
+        ]);
+      }
+    } else {
+      if (dto.amount === undefined || dto.points !== undefined) {
+        throw validationFailed([
+          ...(dto.amount === undefined ? [{ field: 'amount', errors: ['required'] }] : []),
+          ...(dto.points !== undefined ? [{ field: 'points', errors: ['notAllowed'] }] : []),
+        ]);
+      }
+      if (validateMoney(dto.amount, 'amount', { positive: true, max: MAX_ORDER_AMOUNT_SAR }).length > 0) {
+        throw new AppException(ErrorCode.VALIDATION_FAILED, HttpStatus.BAD_REQUEST);
+      }
+      if (dto.method === 'WALLET' && dto.reference !== undefined) throw validationFailed([{ field: 'reference', errors: ['notAllowed'] }]);
     }
-    const reference = dto.reference?.trim() || null;
+    const reference = internal ? null : dto.reference?.trim() || null;
     if (dto.method === 'BANK_TRANSFER' && !reference) throw new AppException(ErrorCode.VALIDATION_FAILED, HttpStatus.BAD_REQUEST, { fields: [{ field: 'reference', errors: ['required'] }] });
 
-    const payment = await this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const booking = await this.lockBooking(tx, bookingId);
       if (booking.customerId !== customer.id) throw bookingNotFound(); // same answer as a missing booking
       if (!PAYABLE_BOOKING_STATUSES.includes(booking.status)) throw new AppException(ErrorCode.BOOKING_NOT_PAYABLE, HttpStatus.CONFLICT);
       const rows = await tx.payment.findMany({ where: { bookingId, status: { in: ['PENDING', 'CONFIRMED'] } } });
       const pending = rows.filter((r) => r.status === 'PENDING');
-      if (pending.length > 0) throw new AppException(ErrorCode.PAYMENT_PENDING_EXISTS, HttpStatus.CONFLICT);
+      // One PENDING manual record at a time (P5). Internal payments are never pending, so they are not blocked.
+      if (!internal && pending.length > 0) throw new AppException(ErrorCode.PAYMENT_PENDING_EXISTS, HttpStatus.CONFLICT);
       const open = outstandingAmount(booking.totalPayable, sumAmounts(rows.filter((r) => r.status === 'CONFIRMED')), sumAmounts(pending));
-      const amount = moneyFromApi(dto.amount);
-      if (amount.gt(open)) {
-        throw new AppException(ErrorCode.PAYMENT_AMOUNT_EXCEEDS_OUTSTANDING, HttpStatus.BAD_REQUEST, { outstanding: moneyToApi(open) });
+
+      // F6: internal methods lock the customer row (after the booking row) and check the balance under that lock.
+      let amount: Prisma.Decimal;
+      let pointValue: Prisma.Decimal | null = null;
+      if (dto.method === 'LOYALTY_POINTS') {
+        await lockCustomer(tx, customer.id);
+        const settings = await tx.loyaltySettings.findUnique({ where: { id: LOYALTY_SETTINGS_ID } });
+        pointValue = new Prisma.Decimal(settings?.pointValueSar ?? DEFAULT_POINT_VALUE_SAR);
+        const minPoints = settings?.minRedeemPoints ?? DEFAULT_MIN_REDEEM_POINTS;
+        if (dto.points! < minPoints) {
+          throw new AppException(ErrorCode.LOYALTY_BELOW_MINIMUM_REDEMPTION, HttpStatus.BAD_REQUEST, { minRedeemPoints: minPoints });
+        }
+        amount = pointsToSar(dto.points!, pointValue);
+        if (amount.gt(open)) throw exceedsOutstanding(open);
+        const available = await pointsBalance(tx, customer.id);
+        if (dto.points! > available) throw new AppException(ErrorCode.LOYALTY_INSUFFICIENT_POINTS, HttpStatus.CONFLICT, { balance: available });
+      } else {
+        amount = moneyFromApi(dto.amount!);
+        if (amount.gt(open)) throw exceedsOutstanding(open);
+        if (dto.method === 'WALLET') {
+          await lockCustomer(tx, customer.id);
+          const available = await walletBalance(tx, customer.id);
+          if (amount.gt(available)) throw new AppException(ErrorCode.WALLET_INSUFFICIENT_BALANCE, HttpStatus.CONFLICT, { balance: moneyToApi(available) });
+        }
       }
+
       const created = await tx.payment.create({
-        data: { bookingId, customerId: customer.id, method: dto.method, amount, reference, status: 'PENDING' },
+        data: {
+          bookingId, customerId: customer.id, method: dto.method, amount, reference,
+          // F6: internal payments are confirmed at once. No reviewer: reviewedByUserId stays null (no fake identity).
+          status: internal ? 'CONFIRMED' : 'PENDING',
+          reviewedAt: internal ? now : null,
+        },
       });
       await this.audit.record(tx, {
         actorUserId: customer.id,
         action: 'PAYMENT_SUBMITTED',
         entityType: 'PAYMENT',
         entityId: created.id,
-        after: { bookingId, method: dto.method, amount: moneyToApi(amount), status: 'PENDING' },
+        after: {
+          bookingId, method: dto.method, amount: moneyToApi(amount), status: created.status,
+          ...(dto.method === 'LOYALTY_POINTS' ? { points: dto.points, pointValueSar: pointValue!.toNumber() } : {}),
+        },
       });
-      return created;
+      if (!internal) return { payment: created, event: null };
+
+      // Ledger debit: at most one per payment (unique payment_id in both ledgers).
+      if (dto.method === 'WALLET') {
+        await tx.walletTransaction.create({
+          data: { customerId: customer.id, type: 'DEBIT_PAYMENT', amount: amount.neg(), paymentId: created.id, createdByUserId: customer.id },
+        });
+        await this.audit.record(tx, {
+          actorUserId: customer.id, action: 'WALLET_DEBITED', entityType: 'WALLET', entityId: customer.id,
+          after: { paymentId: created.id, bookingId, amount: moneyToApi(amount) },
+        });
+      } else {
+        await tx.loyaltyTransaction.create({
+          data: { customerId: customer.id, type: 'REDEEMED', points: -dto.points!, paymentId: created.id, amountSar: amount, pointValueSar: pointValue! },
+        });
+        await this.audit.record(tx, {
+          actorUserId: customer.id, action: 'LOYALTY_POINTS_REDEEMED', entityType: 'PAYMENT', entityId: created.id,
+          after: { bookingId, points: dto.points, amountSar: moneyToApi(amount), pointValueSar: pointValue!.toNumber() },
+        });
+      }
+      await this.applyConfirmedPayments(tx, booking);
+      // F5: the booking may now be PAID (and already COMPLETED).
+      await creditLoyaltyIfEarned(tx, this.audit, booking.id, customer.id);
+      const ev = paymentEvent('PAYMENT_CONFIRMED', created, booking);
+      await this.notifier?.record(tx, ev);
+      return { payment: created, event: ev };
     });
-    return toPaymentDto(payment);
+    if (result.event) await this.notifier?.email(result.event); // P7: only after the commit
+    return toPaymentDto(result.payment);
+  }
+
+  /** Recomputes the booking's paid amount and payment status from its CONFIRMED payments (P5 rule). */
+  private async applyConfirmedPayments(tx: Tx, booking: Booking): Promise<Prisma.Decimal> {
+    const confirmed = sumAmounts(await tx.payment.findMany({ where: { bookingId: booking.id, status: 'CONFIRMED' } }));
+    if (confirmed.gt(booking.totalPayable)) {
+      throw new AppException(ErrorCode.PAYMENT_AMOUNT_EXCEEDS_OUTSTANDING, HttpStatus.CONFLICT);
+    }
+    await tx.booking.update({
+      where: { id: booking.id },
+      data: { paidAmount: confirmed, paymentStatus: bookingPaymentStatus(booking.totalPayable, confirmed) },
+    });
+    return confirmed;
   }
 
   async listForBooking(customer: AuthUser, bookingId: string): Promise<PaymentDto[]> {
@@ -113,6 +216,7 @@ export class PaymentsService {
   async confirm(actor: AuthUser, id: string, now: Date = new Date()): Promise<AdminPaymentDto> {
     const payment = await this.prisma.payment.findUnique({ where: { id } });
     if (!payment) throw paymentNotFound();
+    if (isInternalMethod(payment.method)) throw invalidTransition(); // F6: confirmed at creation, never reviewed
     const event = await this.prisma.$transaction(async (tx) => {
       const booking = await this.lockBooking(tx, payment.bookingId);
       // A cancelled / no-show booking is never marked paid (checked under the booking row lock, so a concurrent
@@ -123,14 +227,7 @@ export class PaymentsService {
         data: { status: 'CONFIRMED', reviewedAt: now, reviewedByUserId: actor.id },
       });
       if (changed.count !== 1) throw invalidTransition();
-      const confirmed = sumAmounts(await tx.payment.findMany({ where: { bookingId: booking.id, status: 'CONFIRMED' } }));
-      if (confirmed.gt(booking.totalPayable)) {
-        throw new AppException(ErrorCode.PAYMENT_AMOUNT_EXCEEDS_OUTSTANDING, HttpStatus.CONFLICT);
-      }
-      await tx.booking.update({
-        where: { id: booking.id },
-        data: { paidAmount: confirmed, paymentStatus: bookingPaymentStatus(booking.totalPayable, confirmed) },
-      });
+      const confirmed = await this.applyConfirmedPayments(tx, booking);
       await this.audit.record(tx, {
         actorUserId: actor.id,
         action: 'PAYMENT_CONFIRMED',
@@ -139,6 +236,8 @@ export class PaymentsService {
         before: { status: 'PENDING' },
         after: { status: 'CONFIRMED', bookingId: booking.id, amount: moneyToApi(payment.amount), bookingPaidAmount: moneyToApi(confirmed) },
       });
+      // F5: points when this confirmation made the booking PAID and it is already COMPLETED.
+      await creditLoyaltyIfEarned(tx, this.audit, booking.id, actor.id);
       const ev = paymentEvent('PAYMENT_CONFIRMED', payment, booking);
       await this.notifier?.record(tx, ev);
       return ev;
@@ -151,6 +250,7 @@ export class PaymentsService {
   async reject(actor: AuthUser, id: string, reason: string, now: Date = new Date()): Promise<AdminPaymentDto> {
     const payment = await this.prisma.payment.findUnique({ where: { id } });
     if (!payment) throw paymentNotFound();
+    if (isInternalMethod(payment.method)) throw invalidTransition(); // F6: confirmed at creation, never reviewed
     if (!canReview(payment.status)) throw invalidTransition();
     const event = await this.prisma.$transaction(async (tx) => {
       const booking = await this.lockBooking(tx, payment.bookingId);
@@ -192,6 +292,13 @@ function paymentEvent(kind: CustomerEventKind, p: Payment, b: Booking): Customer
 const bookingNotFound = () => new AppException(ErrorCode.BOOKING_NOT_FOUND, HttpStatus.NOT_FOUND);
 const paymentNotFound = () => new AppException(ErrorCode.PAYMENT_NOT_FOUND, HttpStatus.NOT_FOUND);
 const invalidTransition = () => new AppException(ErrorCode.PAYMENT_INVALID_TRANSITION, HttpStatus.CONFLICT);
+const exceedsOutstanding = (open: Prisma.Decimal) =>
+  new AppException(ErrorCode.PAYMENT_AMOUNT_EXCEEDS_OUTSTANDING, HttpStatus.BAD_REQUEST, { outstanding: moneyToApi(open) });
+const validationFailed = (fields: { field: string; errors: string[] }[]) =>
+  new AppException(ErrorCode.VALIDATION_FAILED, HttpStatus.BAD_REQUEST, { fields });
+
+/** F6: paid from an internal ledger and confirmed at creation (no admin review). */
+export const isInternalMethod = (m: PaymentMethod): boolean => m === 'WALLET' || m === 'LOYALTY_POINTS';
 
 function toPaymentDto(p: Payment): PaymentDto {
   return {

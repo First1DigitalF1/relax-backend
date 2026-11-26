@@ -6,6 +6,7 @@
  */
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
+import { RequestMethod } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AuditService } from '../src/audit/audit.service.js';
 import { IS_PUBLIC_KEY, ROLES_KEY, type AuthUser } from '../src/auth/auth.decorators.js';
@@ -135,7 +136,7 @@ await check('pricing integrity: server-side P1 totals from catalog prices (VAT-i
   const b = await service.create(alice, req({ addonIds: ['add-1'] }), NOW);
   // 300 + 75.50 = 375.50 discountable; + 25 delivery = 400.50; VAT inside = 400.50 × 0.15 / 1.15 = 52.24
   assert.deepEqual(b.pricing, {
-    discountableAmount: 375.5, discountAmount: 0, discountSource: null, deliveryFee: 25, vatRate: VAT_RATE, vatAmount: 52.24, totalPayable: 400.5,
+    discountableAmount: 375.5, discountAmount: 0, discountSource: null, couponCode: null, deliveryFee: 25, vatRate: VAT_RATE, vatAmount: 52.24, totalPayable: 400.5,
   });
   const row = db.tables.booking![0]!;
   assert.ok(row.totalPayable instanceof Prisma.Decimal && row.totalPayable.equals(D(400.5)));
@@ -146,7 +147,10 @@ await check('pricing integrity: server-side P1 totals from catalog prices (VAT-i
   assert.ok(row.totalPayable.equals(D(400.5)), 'existing booking keeps its price snapshot');
   const v = appValidationPipe;
   await assert.rejects(Promise.resolve().then(() => v.transform({ ...req(), totalPayable: 1 }, { type: 'body', metatype: CreateBookingDto })));
-  await assert.rejects(Promise.resolve().then(() => v.transform({ ...req(), couponCode: 'RELAX20' }, { type: 'body', metatype: CreateBookingDto })));
+  // F2: client-sent amounts are still refused; a coupon may only be named by its code (validated server-side).
+  for (const field of ['discountAmount', 'discountSource', 'vatAmount', 'deliveryFee']) {
+    await assert.rejects(Promise.resolve().then(() => v.transform({ ...req(), [field]: 1 }, { type: 'body', metatype: CreateBookingDto })), field);
+  }
   await assert.rejects(Promise.resolve().then(() => v.transform({ ...req(), startTime: '10:00:00' }, { type: 'body', metatype: CreateBookingDto })));
 });
 
@@ -355,6 +359,299 @@ await check('concurrency: a booking and a leave for the same staff and time neve
   ]);
   assert.equal([leave, booking].filter((r) => r.status === 'fulfilled').length, 1);
   assert.equal(w.db.tables.booking!.length + w.db.tables.staffTimeOff!.length, 1);
+});
+
+// ───────────── F2: coupons at booking time ─────────────
+// Concurrency here is SIMULATED: P4Fake runs transactions one at a time (like PostgreSQL transactions queued on the
+// same row lock) and records every FOR UPDATE. It proves the code locks, counts and inserts inside one transaction in
+// the right order; it does not exercise real PostgreSQL locking.
+
+const carol: AuthUser = { id: 'cust-carol', role: 'CLIENT' };
+function addCoupon(db: P4Fake, over: Record<string, unknown> = {}) {
+  const row = {
+    id: `cpn-${db.tables.coupon!.length + 1}`, code: 'WELCOME10', kind: 'PERCENTAGE', value: D(10), active: true,
+    startDate: null, endDate: null, minEligibleAmount: null, maxDiscountAmount: null, totalUsageLimit: null, perCustomerUsageLimit: null,
+    createdAt: NOW, updatedAt: NOW, ...over,
+  };
+  db.tables.coupon!.push(row);
+  return row;
+}
+async function couponRefused(p: Promise<unknown>, reason: string): Promise<Record<string, unknown>> {
+  let details: Record<string, unknown> = {};
+  await assert.rejects(p, (e: { getResponse?: () => { error?: { code?: string; details?: Record<string, unknown> } }; getStatus?: () => number }) => {
+    assert.equal(e.getResponse?.().error?.code, 'COUPON_NOT_APPLICABLE');
+    assert.equal(e.getStatus?.(), 400);
+    details = e.getResponse?.().error?.details ?? {};
+    assert.equal(details.reason, reason);
+    return true;
+  });
+  return details;
+}
+const counts = (db: P4Fake) => ({ bookings: db.tables.booking!.length, redemptions: db.tables.couponRedemption!.length, audit: db.tables.auditLog!.length });
+
+await check('F2 DTO: couponCode trimmed + uppercased, empty = none, bad format refused; quote route is CLIENT-only POST 200', async () => {
+  const v = appValidationPipe;
+  const ok = (await v.transform({ ...req(), couponCode: '  welcome10 ' }, { type: 'body', metatype: CreateBookingDto })) as CreateBookingDto;
+  assert.equal(ok.couponCode, 'WELCOME10');
+  const empty = (await v.transform({ ...req(), couponCode: '   ' }, { type: 'body', metatype: CreateBookingDto })) as CreateBookingDto;
+  assert.equal(empty.couponCode, undefined);
+  for (const bad of ['خصم', 'AB', 'BAD CODE', 'X'.repeat(33), 12]) {
+    await assert.rejects(Promise.resolve().then(() => v.transform({ ...req(), couponCode: bad }, { type: 'body', metatype: CreateBookingDto })), String(bad));
+  }
+  const r = new Reflector();
+  const quote = BookingsController.prototype.quote;
+  assert.deepEqual(r.getAllAndOverride(ROLES_KEY, [quote, BookingsController]), ['CLIENT']);
+  assert.equal(Reflect.getMetadata('path', quote), 'quote');
+  assert.equal(Reflect.getMetadata('method', quote), RequestMethod.POST);
+  assert.equal(Reflect.getMetadata('__httpCode__', quote), 200);
+});
+
+await check('F2 quote: server-side coupon price, delivery fee not discounted; writes, locks and reserves nothing', async () => {
+  const { db, service } = world();
+  addCoupon(db);
+  const before = counts(db);
+  const q = await service.quote(alice, req({ couponCode: 'WELCOME10' }), NOW);
+  // 300 discountable - 10% = 270; + 25 delivery = 295; VAT inside = 295 × 15/115 = 38.48
+  assert.deepEqual(q.pricing, {
+    discountableAmount: 300, discountAmount: 30, discountSource: 'COUPON', couponCode: 'WELCOME10', deliveryFee: 25, vatRate: VAT_RATE, vatAmount: 38.48, totalPayable: 295,
+  });
+  assert.deepEqual([q.endTime, q.durationMinutes], ['11:00', 60]);
+  assert.equal((await service.quote(alice, req(), NOW)).pricing.totalPayable, 325, 'no coupon: full price');
+  assert.deepEqual(counts(db), before, 'nothing written');
+  assert.deepEqual(db.locks, [], 'nothing locked');
+  await rejects(service.quote(alice, req({ startTime: '09:00' }), NOW), 'BOOKING_SLOT_UNAVAILABLE', 409);
+});
+
+await check('F2 booking: discount snapshot + redemption in the booking transaction; lock order customer -> coupon -> staff', async () => {
+  const { db, service } = world(['st-a']);
+  const c = addCoupon(db);
+  const quoted = await service.quote(alice, req({ couponCode: 'WELCOME10' }), NOW);
+  const b = await service.create(alice, req({ couponCode: 'WELCOME10' }), NOW);
+  assert.deepEqual(b.pricing, quoted.pricing, 'booking price equals the quote');
+  const row = db.tables.booking![0]!;
+  assert.ok(row.discountAmount.equals(D(30)) && row.totalPayable.equals(D(295)) && row.deliveryFee.equals(D(25)) && row.vatAmount.equals(D(38.48)));
+  assert.equal(row.discountableAmount.toString(), '300');
+  assert.deepEqual([row.discountSource, row.discountReference], ['COUPON', 'WELCOME10']);
+  assert.equal((row.pricingBreakdown as { discount: { source: string } }).discount.source, 'COUPON');
+  const red = db.tables.couponRedemption!;
+  assert.equal(red.length, 1);
+  assert.deepEqual([red[0]!.couponId, red[0]!.bookingId, red[0]!.customerId, red[0]!.releasedAt ?? null], [c.id, row.id, 'cust-alice', null]);
+  assert.ok(red[0]!.discountAmount.equals(D(30)));
+  assert.deepEqual(db.locks, ['cust-alice', 'WELCOME10', 'st-a'], 'customer, then coupon, then staff');
+  const audit = db.tables.auditLog!.find((a) => a.action === 'BOOKING_CREATED')!;
+  assert.deepEqual(audit.after, { status: 'PENDING', totalPayable: 295, couponCode: 'WELCOME10', discountAmount: 30 });
+});
+
+await check('F2 refusals (quote and booking): unknown, inactive, not started, expired, below minimum -> 400 with reason; nothing written', async () => {
+  const { db, service } = world();
+  addCoupon(db, { code: 'OFF', active: false });
+  addCoupon(db, { code: 'SOON', startDate: new Date('2026-11-23T00:00:00Z') });
+  addCoupon(db, { code: 'OLD', endDate: new Date('2026-11-21T00:00:00Z') });
+  addCoupon(db, { code: 'BIGORDER', minEligibleAmount: D(500) });
+  const cases: [string, string][] = [['NOPE', 'NOT_FOUND'], ['OFF', 'INACTIVE'], ['SOON', 'NOT_STARTED'], ['OLD', 'EXPIRED'], ['BIGORDER', 'BELOW_MINIMUM']];
+  for (const [code, reason] of cases) {
+    await couponRefused(service.quote(alice, req({ couponCode: code }), NOW), reason);
+    const details = await couponRefused(service.create(alice, req({ couponCode: code }), NOW), reason);
+    if (reason === 'BELOW_MINIMUM') assert.equal(details.minEligibleAmount, 500);
+  }
+  assert.deepEqual(counts(db), { bookings: 0, redemptions: 0, audit: 0 }, 'refused bookings leave nothing behind');
+  assert.equal((await service.create(alice, req({ couponCode: 'BIGORDER', addonIds: ['add-1'] }), NOW).catch((e) => e)).getResponse?.().error?.details?.reason, 'BELOW_MINIMUM', '375.50 < 500');
+});
+
+await check('F2 Riyadh date window: start and end dates are whole Riyadh days, inclusive', async () => {
+  const { db, service } = world();
+  addCoupon(db, { code: 'LASTDAY', endDate: new Date('2026-11-22T00:00:00Z') });
+  addCoupon(db, { code: 'FIRSTDAY', startDate: new Date('2026-11-23T00:00:00Z') });
+  const at = (iso: string) => new Date(iso);
+  assert.equal((await service.quote(alice, req({ couponCode: 'LASTDAY' }), at('2026-11-22T20:59:59Z'))).pricing.discountAmount, 30, '23:59:59 Riyadh on the last day');
+  await couponRefused(service.quote(alice, req({ couponCode: 'LASTDAY' }), at('2026-11-22T21:00:00Z')), 'EXPIRED');
+  await couponRefused(service.quote(alice, req({ couponCode: 'FIRSTDAY' }), at('2026-11-22T20:59:59Z')), 'NOT_STARTED');
+  assert.equal((await service.quote(alice, req({ couponCode: 'FIRSTDAY' }), at('2026-11-22T21:00:00Z'))).pricing.discountAmount, 30, '00:00 Riyadh on the first day');
+});
+
+await check('F2 amounts: fixed coupon never discounts the delivery fee; percentage respects the maximum discount', async () => {
+  const { db, service } = world();
+  addCoupon(db, { code: 'HUGE', kind: 'FIXED', value: D(1000) });
+  addCoupon(db, { code: 'HALF', value: D(50), maxDiscountAmount: D(100) });
+  const huge = await service.quote(alice, req({ couponCode: 'HUGE' }), NOW);
+  assert.deepEqual([huge.pricing.discountAmount, huge.pricing.deliveryFee, huge.pricing.totalPayable, huge.pricing.vatAmount], [300, 25, 25, 3.26]);
+  const half = await service.quote(alice, req({ couponCode: 'HALF' }), NOW);
+  assert.deepEqual([half.pricing.discountAmount, half.pricing.totalPayable], [100, 225]);
+});
+
+await check('F2 usage limits: total and per-customer, counted from active redemptions only', async () => {
+  const { db, service } = world();
+  addCoupon(db, { code: 'TWICE', totalUsageLimit: 2 });
+  addCoupon(db, { code: 'ONCEEACH', perCustomerUsageLimit: 1 });
+  await service.create(alice, req({ couponCode: 'TWICE' }), NOW);
+  await service.create(bob, req({ couponCode: 'TWICE', startTime: '12:00' }), NOW);
+  await couponRefused(service.create(carol, req({ couponCode: 'TWICE', startTime: '13:00' }), NOW), 'USAGE_LIMIT_REACHED');
+  await couponRefused(service.quote(carol, req({ couponCode: 'TWICE', startTime: '13:00' }), NOW), 'USAGE_LIMIT_REACHED');
+  await service.create(carol, req({ couponCode: 'ONCEEACH', startTime: '13:00' }), NOW);
+  await couponRefused(service.create(carol, req({ couponCode: 'ONCEEACH', startTime: '11:00' }), NOW), 'CUSTOMER_USAGE_LIMIT_REACHED');
+  assert.ok((await service.quote(alice, req({ couponCode: 'ONCEEACH', startTime: '11:00' }), NOW)).pricing.discountAmount > 0, 'another customer may still use it');
+  assert.equal(db.tables.couponRedemption!.length, 3);
+});
+
+await check('F2 quote reserves nothing: a quoted coupon can be used up by someone else before the booking', async () => {
+  const { db, service } = world();
+  addCoupon(db, { code: 'LAST', totalUsageLimit: 1 });
+  assert.equal((await service.quote(alice, req({ couponCode: 'LAST' }), NOW)).pricing.couponCode, 'LAST');
+  await service.create(bob, req({ couponCode: 'LAST', startTime: '12:00' }), NOW);
+  await couponRefused(service.create(alice, req({ couponCode: 'LAST' }), NOW), 'USAGE_LIMIT_REACHED');
+});
+
+await check('F2 cancellation releases the use (customer and admin paths, same transaction); confirming keeps it', async () => {
+  const { db, service } = world();
+  addCoupon(db, { code: 'ONE', totalUsageLimit: 1 });
+  const a = await service.create(alice, req({ couponCode: 'ONE' }), NOW);
+  await couponRefused(service.create(bob, req({ couponCode: 'ONE', startTime: '12:00' }), NOW), 'USAGE_LIMIT_REACHED');
+  await service.cancelOwn(alice, a.id, undefined, NOW);
+  const released = db.tables.couponRedemption!.find((r) => r.bookingId === a.id)!;
+  assert.ok(released.releasedAt instanceof Date, 'customer cancel releases');
+  assert.deepEqual(db.tables.auditLog!.find((x) => x.action === 'BOOKING_CANCELLED_BY_CUSTOMER')!.after, { status: 'CANCELLED', cancellationFeePercent: 0, couponReleased: true });
+  const b = await service.create(bob, req({ couponCode: 'ONE', startTime: '12:00' }), NOW);
+  await service.updateStatus(admin, b.id, 'CONFIRMED', undefined, NOW);
+  assert.equal(db.tables.couponRedemption!.find((r) => r.bookingId === b.id)!.releasedAt ?? null, null, 'confirming keeps the use');
+  await service.updateStatus(admin, b.id, 'CANCELLED', 'غير متاحة', NOW);
+  assert.ok(db.tables.couponRedemption!.find((r) => r.bookingId === b.id)!.releasedAt instanceof Date, 'admin cancel releases');
+  assert.ok(db.tables.auditLog!.some((x) => x.action === 'BOOKING_STATUS_CHANGED' && (x.after as { couponReleased?: boolean }).couponReleased === true));
+  const plain = await service.create(carol, req({ startTime: '13:00' }), NOW);
+  await service.cancelOwn(carol, plain.id, undefined, NOW);
+  assert.equal(db.tables.couponRedemption!.length, 2, 'bookings without a coupon cancel as before');
+});
+
+await check('F2 concurrency (simulated serialization): parallel bookings never exceed total or per-customer limits', async () => {
+  const total = world();
+  addCoupon(total.db, { code: 'RUSH', totalUsageLimit: 1 });
+  const results = await Promise.allSettled([
+    total.service.create(alice, req({ couponCode: 'RUSH' }), NOW),
+    total.service.create(bob, req({ couponCode: 'RUSH', startTime: '12:00' }), NOW),
+    total.service.create(carol, req({ couponCode: 'RUSH', startTime: '13:00' }), NOW),
+  ]);
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(total.db.tables.couponRedemption!.length, 1);
+  assert.equal(total.db.tables.booking!.length, 1, 'refused requests leave no booking');
+  assert.equal(total.db.locks.filter((l) => l === 'RUSH').length, 3, 'every request locked the coupon row');
+  const each = world();
+  addCoupon(each.db, { code: 'MINE', perCustomerUsageLimit: 1 });
+  const mine = await Promise.allSettled([
+    each.service.create(alice, req({ couponCode: 'MINE' }), NOW),
+    each.service.create(alice, req({ couponCode: 'MINE', startTime: '12:00' }), NOW),
+  ]);
+  assert.equal(mine.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(each.db.tables.couponRedemption!.length, 1);
+});
+
+await check('F2 atomicity: if recording the redemption fails, the booking is rolled back too', async () => {
+  const { db, service } = world();
+  addCoupon(db);
+  const realCreate = db.couponRedemption.create;
+  db.couponRedemption.create = async () => { throw new Error('insert failed'); };
+  await assert.rejects(service.create(alice, req({ couponCode: 'WELCOME10' }), NOW), /insert failed/);
+  db.couponRedemption.create = realCreate;
+  assert.deepEqual(counts(db), { bookings: 0, redemptions: 0, audit: 0 });
+});
+
+// ───────────── F4: automatic discounts at booking time ─────────────
+
+function addAuto(db: P4Fake, over: Record<string, unknown> = {}) {
+  const n = db.tables.automaticDiscount!.length + 1;
+  const row = {
+    id: `auto-${n}`, nameAr: `عرض ${n}`, kind: 'PERCENTAGE', value: D(10), active: true, startDate: null, endDate: null,
+    minEligibleAmount: null, maxDiscountAmount: null, createdAt: new Date(NOW.getTime() + n * 1000), updatedAt: NOW, ...over,
+  };
+  db.tables.automaticDiscount!.push(row);
+  return row;
+}
+
+await check('F4 automatic discount: applied without a code to quote and booking; snapshot AUTOMATIC + id; no redemption', async () => {
+  const { db, service } = world();
+  const auto = addAuto(db);
+  const q = await service.quote(alice, req(), NOW);
+  // 300 - 10% = 270; + 25 delivery (not discounted) = 295; VAT inside = 38.48
+  assert.deepEqual(q.pricing, {
+    discountableAmount: 300, discountAmount: 30, discountSource: 'AUTOMATIC', couponCode: null, deliveryFee: 25, vatRate: VAT_RATE, vatAmount: 38.48, totalPayable: 295,
+  });
+  const b = await service.create(alice, req(), NOW);
+  assert.deepEqual(b.pricing, q.pricing, 'booking equals the quote');
+  const row = db.tables.booking![0]!;
+  assert.deepEqual([row.discountSource, row.discountReference], ['AUTOMATIC', auto.id]);
+  assert.ok(row.discountAmount.equals(D(30)) && row.totalPayable.equals(D(295)) && row.deliveryFee.equals(D(25)));
+  assert.equal(db.tables.couponRedemption!.length, 0, 'automatic discounts have no redemptions');
+  assert.deepEqual(db.tables.auditLog!.find((a) => a.action === 'BOOKING_CREATED')!.after, { status: 'PENDING', totalPayable: 295, automaticDiscountId: auto.id, discountAmount: 30 });
+  await service.cancelOwn(alice, b.id, undefined, NOW);
+  assert.equal(db.tables.booking![0]!.status, 'CANCELLED', 'cancellation unaffected');
+});
+
+await check('F4 eligibility: inactive, not started, expired (Riyadh days) and below minimum are ignored; full price, booking succeeds', async () => {
+  const { db, service } = world();
+  addAuto(db, { active: false });
+  addAuto(db, { startDate: new Date('2026-11-23T00:00:00Z') });
+  addAuto(db, { endDate: new Date('2026-11-21T00:00:00Z') });
+  addAuto(db, { minEligibleAmount: D(500) });
+  const q = await service.quote(alice, req(), NOW);
+  assert.deepEqual([q.pricing.discountAmount, q.pricing.discountSource, q.pricing.totalPayable], [0, null, 325]);
+  const withAddon = await service.quote(alice, req({ addonIds: ['add-1'] }), NOW);
+  assert.equal(withAddon.pricing.discountAmount, 0, '375.50 is still below 500');
+  const b = await service.create(alice, req(), NOW);
+  assert.equal(b.pricing.discountSource, null);
+  const { db: db2, service: s2 } = world();
+  addAuto(db2, { endDate: new Date('2026-11-22T00:00:00Z') });
+  assert.equal((await s2.quote(alice, req(), new Date('2026-11-22T20:59:59Z'))).pricing.discountAmount, 30, 'last Riyadh second of the end day');
+  assert.equal((await s2.quote(alice, req(), new Date('2026-11-22T21:00:00Z'))).pricing.discountAmount, 0, 'next Riyadh day');
+});
+
+await check('F4 amounts: the maximum discount caps it; a fixed discount above the services never touches the delivery fee', async () => {
+  const capped = world();
+  addAuto(capped.db, { value: D(50), maxDiscountAmount: D(80) });
+  assert.deepEqual(
+    [(await capped.service.quote(alice, req(), NOW)).pricing.discountAmount, (await capped.service.quote(alice, req(), NOW)).pricing.totalPayable],
+    [80, 245],
+  );
+  const huge = world();
+  addAuto(huge.db, { kind: 'FIXED', value: D(1000) });
+  const p = (await huge.service.quote(alice, req(), NOW)).pricing;
+  assert.deepEqual([p.discountAmount, p.deliveryFee, p.totalPayable, p.vatAmount], [300, 25, 25, 3.26]);
+});
+
+await check('F4 one discount per booking: larger wins, coupon wins ties, a smaller coupon is refused (NOT_SELECTED); never combined', async () => {
+  const { db, service } = world();
+  addAuto(db); // 10% = 30
+  addCoupon(db, { code: 'BIGGER', value: D(20) }); // 60
+  addCoupon(db, { code: 'SMALLER', value: D(5) }); // 15
+  addCoupon(db, { code: 'EQUAL', kind: 'FIXED', value: D(30) }); // 30
+  const bigger = await service.create(alice, req({ couponCode: 'BIGGER' }), NOW);
+  assert.deepEqual([bigger.pricing.discountSource, bigger.pricing.couponCode, bigger.pricing.discountAmount, bigger.pricing.totalPayable], ['COUPON', 'BIGGER', 60, 265]);
+  assert.equal(db.tables.couponRedemption!.length, 1, 'only the coupon used is recorded');
+  const details = await couponRefused(service.create(bob, req({ couponCode: 'SMALLER', startTime: '12:00' }), NOW), 'NOT_SELECTED');
+  assert.equal(details.appliedDiscountAmount, 30, 'tells which amount the automatic offer gives');
+  await couponRefused(service.quote(bob, req({ couponCode: 'SMALLER', startTime: '12:00' }), NOW), 'NOT_SELECTED');
+  assert.equal(db.tables.booking!.length, 1, 'refused booking writes nothing');
+  const equal = await service.quote(bob, req({ couponCode: 'EQUAL', startTime: '12:00' }), NOW);
+  assert.deepEqual([equal.pricing.discountSource, equal.pricing.discountAmount], ['COUPON', 30], 'coupon wins a tie');
+  const noCode = await service.quote(bob, req({ startTime: '12:00' }), NOW);
+  assert.deepEqual([noCode.pricing.discountSource, noCode.pricing.discountAmount], ['AUTOMATIC', 30]);
+});
+
+await check('F4 several automatic discounts: the larger applies; on a tie the oldest one', async () => {
+  const { db, service } = world();
+  const older = addAuto(db, { value: D(10) }); // 30
+  addAuto(db, { kind: 'FIXED', value: D(30) }); // 30, newer
+  await service.create(alice, req(), NOW);
+  assert.equal(db.tables.booking![0]!.discountReference, older.id, 'tie: oldest wins');
+  const best = addAuto(db, { kind: 'FIXED', value: D(40) });
+  await service.create(bob, req({ startTime: '12:00' }), NOW);
+  assert.equal(db.tables.booking![1]!.discountReference, best.id, 'larger wins');
+});
+
+await check('F4 booking re-reads offers in its transaction: one deactivated after the quote is not applied', async () => {
+  const { db, service } = world();
+  const auto = addAuto(db);
+  assert.equal((await service.quote(alice, req(), NOW)).pricing.discountAmount, 30);
+  auto.active = false;
+  const b = await service.create(alice, req(), NOW);
+  assert.deepEqual([b.pricing.discountAmount, b.pricing.totalPayable], [0, 325]);
 });
 
 // ───────────── Customer isolation and views ─────────────

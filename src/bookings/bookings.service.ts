@@ -10,7 +10,9 @@ import { moneyFromApi, moneyToApi } from '../common/money.js';
 import { Prisma, type Booking, type BookingAddon } from '../generated/prisma/client.js';
 import type { BookingStatus } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { calculateOrderPricing } from '../pricing/pricing-engine.js';
+import { calculateOrderPricing, type AutomaticDiscountDefinition, type PricingBreakdown } from '../pricing/pricing-engine.js';
+import { creditLoyaltyIfEarned } from '../loyalty/loyalty-earning.js';
+import { assertCouponApplied, couponNotApplicable, loadAutomaticDiscounts, loadCoupon, type LoadedCoupon } from './booking-coupons.js';
 import { fromDbDate, toDbDate, toMinutes } from '../staff/staff-rules.js';
 import {
   ACTIVE_BOOKING_STATUSES,
@@ -20,7 +22,15 @@ import {
   customerCancellationFeePercent,
   minutesOverlap,
 } from './booking-rules.js';
-import type { AdminBookingDto, AdminBookingQueryDto, CreateBookingDto, CustomerBookingDto, CustomerContactDto, StaffBookingDto } from './dto/booking.dto.js';
+import type {
+  AdminBookingDto,
+  AdminBookingQueryDto,
+  BookingQuoteDto,
+  CreateBookingDto,
+  CustomerBookingDto,
+  CustomerContactDto,
+  StaffBookingDto,
+} from './dto/booking.dto.js';
 
 /** Default VAT (backend AGENTS.md: settings.vatRate, default 0.15) until the settings table exists. */
 export const VAT_RATE = 0.15;
@@ -53,12 +63,8 @@ export class BookingsService {
     @Optional() private readonly notifier?: CustomerNotifier,
   ) {}
 
-  async create(customer: AuthUser, dto: CreateBookingDto, now: Date = new Date()): Promise<CustomerBookingDto> {
-    const query = { serviceId: dto.serviceId, branchId: dto.branchId, date: dto.date, addonIds: dto.addonIds ?? [], startTime: dto.startTime };
-    // Validates service + category, add-ons, branch + city, date window, schedules, holidays and existing bookings.
-    const candidates = [...(await this.availability.staffAvailableAt(query, now))].sort();
-    if (candidates.length === 0) throw slotUnavailable();
-
+  /** Catalog data for a request (prices from the current catalog; the client never sends amounts). */
+  private async catalog(dto: CreateBookingDto) {
     const service = await this.prisma.service.findUniqueOrThrow({ where: { id: dto.serviceId }, include: { addons: true } });
     const branch = await this.prisma.branch.findUniqueOrThrow({ where: { id: dto.branchId }, include: { city: true } });
     const addons = (dto.addonIds ?? []).map((id) => service.addons.find((a) => a.id === id)!);
@@ -66,25 +72,65 @@ export class BookingsService {
     const start = toMinutes(dto.startTime);
     const end = start + durationMinutes;
     const endTime = `${String(Math.floor(end / 60)).padStart(2, '0')}:${String(end % 60).padStart(2, '0')}`;
-
     const discountable = addons.reduce((sum, a) => sum.add(a.price), new Prisma.Decimal(service.price));
+    return { service, branch, addons, durationMinutes, start, end, endTime, discountable };
+  }
+
+  /**
+   * P1 engine pricing. Candidates: the optional coupon (F2) and the active automatic discounts (F4). The engine keeps
+   * exactly one discount (the larger amount; coupon wins ties; the oldest automatic discount wins ties among them).
+   * It applies to the services and add-ons only (the delivery fee is never discounted) and VAT is derived after it.
+   * A requested coupon that the engine does not select is refused (COUPON_NOT_APPLICABLE), never silently dropped.
+   */
+  private price(
+    cat: Awaited<ReturnType<BookingsService['catalog']>>,
+    coupon: LoadedCoupon | null,
+    automaticDiscounts: AutomaticDiscountDefinition[],
+    now: Date,
+  ): PricingBreakdown {
     const priced = calculateOrderPricing({
       evaluatedAt: now,
       vatRate: VAT_RATE,
       // AGENTS.md: prices are VAT-inclusive; delivery fee is added before VAT is derived; discounts come first.
-      discountable: { amount: moneyToApi(discountable), taxable: true },
-      deliveryFee: { amount: moneyToApi(branch.city.deliveryFee), taxable: true },
+      discountable: { amount: moneyToApi(cat.discountable), taxable: true },
+      deliveryFee: { amount: moneyToApi(cat.branch.city.deliveryFee), taxable: true },
       discountTaxTreatment: 'REDUCES_TAXABLE_BASE',
+      coupon: coupon ? { definition: coupon.definition, usage: coupon.usage } : null,
+      automaticDiscounts,
     });
     if (!priced.ok) throw new AppException(ErrorCode.INTERNAL_ERROR, HttpStatus.INTERNAL_SERVER_ERROR);
-    const p = priced.breakdown;
+    assertCouponApplied(priced.breakdown, coupon);
+    return priced.breakdown;
+  }
 
+  /**
+   * F2: price preview for exactly what POST /bookings would create (same validation, same engine, same coupon rules).
+   * Read-only: no row is written or locked and no coupon use is reserved, so the booking re-checks everything.
+   */
+  async quote(customer: AuthUser, dto: CreateBookingDto, now: Date = new Date()): Promise<BookingQuoteDto> {
+    const query = { serviceId: dto.serviceId, branchId: dto.branchId, date: dto.date, addonIds: dto.addonIds ?? [], startTime: dto.startTime };
+    if ((await this.availability.staffAvailableAt(query, now)).length === 0) throw slotUnavailable();
+    const cat = await this.catalog(dto);
+    const coupon = dto.couponCode ? await loadCoupon(this.prisma, dto.couponCode, customer.id, false) : null;
+    if (dto.couponCode && !coupon) throw couponNotApplicable('NOT_FOUND');
+    const p = this.price(cat, coupon, await loadAutomaticDiscounts(this.prisma), now);
+    return { endTime: cat.endTime, durationMinutes: cat.durationMinutes, pricing: toPricingDto(p, coupon?.row.code ?? null) };
+  }
+
+  async create(customer: AuthUser, dto: CreateBookingDto, now: Date = new Date()): Promise<CustomerBookingDto> {
+    const query = { serviceId: dto.serviceId, branchId: dto.branchId, date: dto.date, addonIds: dto.addonIds ?? [], startTime: dto.startTime };
+    // Validates service + category, add-ons, branch + city, date window, schedules, holidays and existing bookings.
+    const candidates = [...(await this.availability.staffAvailableAt(query, now))].sort();
+    if (candidates.length === 0) throw slotUnavailable();
+
+    const cat = await this.catalog(dto);
+    const { service, branch, addons, durationMinutes, start, end, endTime } = cat;
     const startsAt = new Date(toInstant(dto.date, start));
     const endsAt = new Date(toInstant(dto.date, end));
 
     const booking = await this.prisma.$transaction(async (tx) => {
-      // Batch 3b: per-customer limits. The customer row is locked first (before any staff row, always in this
-      // order), so concurrent requests of the same customer are checked one after the other.
+      // Lock order, always: customer row -> coupon row (F2) -> staff rows (id order). Batch 3b: the customer row is
+      // locked first, so concurrent requests of the same customer are checked one after the other.
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${customer.id} FOR UPDATE`;
       const own = await tx.booking.findMany({
         where: { customerId: customer.id, status: { in: [...ACTIVE_BOOKING_STATUSES] }, endsAt: { gte: now } },
@@ -96,6 +142,13 @@ export class BookingsService {
       if (own.filter((b) => b.startsAt.getTime() > now.getTime()).length >= MAX_ACTIVE_BOOKINGS_PER_CUSTOMER) {
         throw new AppException(ErrorCode.BOOKING_LIMIT_REACHED, HttpStatus.CONFLICT, { max: MAX_ACTIVE_BOOKINGS_PER_CUSTOMER });
       }
+      // F2: the coupon row is locked, then its active redemptions are counted and the price is computed, all inside
+      // this transaction: concurrent bookings with the same coupon count one after the other, so the total and
+      // per-customer limits hold. Nothing from the quote or the client is reused.
+      const coupon = dto.couponCode ? await loadCoupon(tx, dto.couponCode, customer.id, true) : null;
+      if (dto.couponCode && !coupon) throw couponNotApplicable('NOT_FOUND');
+      // F4: active automatic discounts are read in the same transaction (no usage limits, so no lock is needed).
+      const p = this.price(cat, coupon, await loadAutomaticDiscounts(tx), now);
       for (const staffId of candidates) {
         await tx.$queryRaw`SELECT id FROM staff WHERE id = ${staffId} FOR UPDATE`;
         // Batch 3c: re-check the staff member's availability under the lock. Time-off, exceptions, weekly shifts and
@@ -141,12 +194,22 @@ export class BookingsService {
             data: addons.map((a) => ({ bookingId: created.id, addonId: a.id, nameAr: a.nameAr, price: a.price, durationMinutes: a.durationMinutes })),
           });
         }
+        if (coupon) {
+          await tx.couponRedemption.create({
+            data: { couponId: coupon.row.id, bookingId: created.id, customerId: customer.id, discountAmount: moneyFromApi(p.discountAmount) },
+          });
+        }
         await this.audit.record(tx, {
           actorUserId: customer.id,
           action: 'BOOKING_CREATED',
           entityType: 'BOOKING',
           entityId: created.id,
-          after: { status: 'PENDING', totalPayable: p.totalPayable },
+          after: {
+            status: 'PENDING',
+            totalPayable: p.totalPayable,
+            ...(coupon ? { couponCode: coupon.row.code, discountAmount: p.discountAmount } : {}),
+            ...(p.discount?.source === 'AUTOMATIC' ? { automaticDiscountId: p.discount.reference, discountAmount: p.discountAmount } : {}),
+          },
         });
         await this.notifier?.record(tx, bookingEvent('BOOKING_CREATED', created));
         return created;
@@ -180,13 +243,14 @@ export class BookingsService {
       });
       if (changed.count !== 1) throw new AppException(ErrorCode.BOOKING_CANNOT_CANCEL, HttpStatus.CONFLICT);
       await this.rejectPendingPayments(tx, customer.id, id, now);
+      const couponReleased = await releaseCouponRedemption(tx, id, now);
       await this.audit.record(tx, {
         actorUserId: customer.id,
         action: 'BOOKING_CANCELLED_BY_CUSTOMER',
         entityType: 'BOOKING',
         entityId: id,
         before: { status: booking.status },
-        after: { status: 'CANCELLED', cancellationFeePercent: fee },
+        after: { status: 'CANCELLED', cancellationFeePercent: fee, ...(couponReleased ? { couponReleased } : {}) },
       });
       await this.notifier?.record(tx, { ...bookingEvent('BOOKING_CANCELLED', booking), feePercent: fee });
     });
@@ -234,13 +298,16 @@ export class BookingsService {
       const changed = await tx.booking.updateMany({ where: { id, status: row.status }, data: { status: to, ...cancel } });
       if (changed.count !== 1) throw new AppException(ErrorCode.BOOKING_INVALID_TRANSITION, HttpStatus.CONFLICT, { reason: 'CHANGED_CONCURRENTLY' });
       if (to === 'CANCELLED') await this.rejectPendingPayments(tx, actor.id, id, now);
+      const couponReleased = to === 'CANCELLED' && (await releaseCouponRedemption(tx, id, now));
+      // F5: points when the booking is now COMPLETED and already PAID (else the payment confirmation credits them).
+      if (to === 'COMPLETED') await creditLoyaltyIfEarned(tx, this.audit, id, actor.id);
       await this.audit.record(tx, {
         actorUserId: actor.id,
         action: 'BOOKING_STATUS_CHANGED',
         entityType: 'BOOKING',
         entityId: id,
         before: { status: row.status },
-        after: { status: to },
+        after: { status: to, ...(couponReleased ? { couponReleased } : {}) },
       });
       const kind = CUSTOMER_EVENT_FOR_STATUS[to];
       if (kind) await this.notifier?.record(tx, bookingEvent(kind, row));
@@ -279,6 +346,8 @@ export class BookingsService {
     await this.prisma.$transaction(async (tx) => {
       const changed = await tx.booking.updateMany({ where: { id, staffId, status: 'CONFIRMED' }, data: { status: to } });
       if (changed.count !== 1) throw new AppException(ErrorCode.BOOKING_INVALID_TRANSITION, HttpStatus.CONFLICT, { reason: 'CHANGED_CONCURRENTLY' });
+      // F5: same rule for staff completion.
+      if (to === 'COMPLETED') await creditLoyaltyIfEarned(tx, this.audit, id, actor.id);
       await this.audit.record(tx, {
         actorUserId: actor.id,
         action: 'BOOKING_STATUS_CHANGED',
@@ -384,6 +453,29 @@ function bookingEvent(kind: CustomerEventKind, b: Booking): CustomerEvent {
   return { kind, customerId: b.customerId, bookingId: b.id, serviceNameAr: b.serviceNameAr, date: fromDbDate(b.date), startTime: b.startTime };
 }
 
+/**
+ * F2: a cancelled booking gives its coupon use back (releasedAt), in the cancellation transaction, so it no longer
+ * counts toward the coupon's limits. COMPLETED / NO_SHOW keep it. Returns whether a redemption was released.
+ */
+async function releaseCouponRedemption(tx: Prisma.TransactionClient, bookingId: string, now: Date): Promise<boolean> {
+  const released = await tx.couponRedemption.updateMany({ where: { bookingId, releasedAt: null }, data: { releasedAt: now } });
+  return released.count > 0;
+}
+
+/** Customer-facing pricing (also the quote); couponCode is the applied coupon, null when none. */
+function toPricingDto(p: PricingBreakdown, couponCode: string | null): BookingQuoteDto['pricing'] {
+  return {
+    discountableAmount: p.discountableAmount,
+    discountAmount: p.discountAmount,
+    discountSource: p.discount?.source ?? null,
+    couponCode,
+    deliveryFee: p.deliveryFee,
+    vatRate: p.vatRate,
+    vatAmount: p.vatAmount,
+    totalPayable: p.totalPayable,
+  };
+}
+
 const notFound = () => new AppException(ErrorCode.BOOKING_NOT_FOUND, HttpStatus.NOT_FOUND);
 const slotUnavailable = () => new AppException(ErrorCode.BOOKING_SLOT_UNAVAILABLE, HttpStatus.CONFLICT);
 
@@ -405,6 +497,7 @@ function toCustomerDto(b: BookingRow): CustomerBookingDto {
       discountableAmount: moneyToApi(b.discountableAmount),
       discountAmount: moneyToApi(b.discountAmount),
       discountSource: b.discountSource,
+      couponCode: b.discountSource === 'COUPON' ? b.discountReference : null,
       deliveryFee: moneyToApi(b.deliveryFee),
       vatRate: Number(b.vatRate),
       vatAmount: moneyToApi(b.vatAmount),
