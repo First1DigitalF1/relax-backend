@@ -1,0 +1,36 @@
+# Runs on every push and pull request: typecheck, all in-memory test scripts, and the production build.
+# No database, no secrets: the tests use the in-memory FakePrisma, and `prisma generate` only needs a placeholder URL.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.x
+          cache: npm
+      - run: npm ci --include=dev
+      - run: npx prisma generate
+      - run: npm run typecheck
+      - name: Test scripts
+        run: |
+          set -e
+          for f in scripts/*.test.ts; do
+            echo "::group::$f"
+            npx tsx "$f"
+            echo "::endgroup::"
+          done
+      - run: npm run build
