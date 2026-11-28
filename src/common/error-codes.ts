@@ -124,6 +124,8 @@ export const ErrorCode = {
   /** The change would leave no active full administrator. */
   ROLE_LAST_SYSTEM_ADMIN: 'ROLE_LAST_SYSTEM_ADMIN',
   USER_NOT_ADMIN: 'USER_NOT_ADMIN',
+  // Blocked periods
+  BLOCKED_PERIOD_NOT_FOUND: 'BLOCKED_PERIOD_NOT_FOUND',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

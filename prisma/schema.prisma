@@ -54,6 +54,7 @@ model User {
   paidCommissions     Commission[]         @relation("CommissionPaidBy")
   roleAssignments     RoleAssignment[]     @relation("RoleAssignmentUser")
   assignedRoles       RoleAssignment[]     @relation("RoleAssignmentAssignedBy")
+  createdBlockedPeriods BlockedPeriod[]     @relation("BlockedPeriodCreatedBy")
 
   @@map("users")
 }
@@ -131,6 +132,7 @@ model Branch {
   hours    BranchHours[]
   bookings Booking[]
   roleAssignments RoleAssignment[]
+  blockedPeriods  BlockedPeriod[]
 
   @@index([cityId])
   @@map("branches")
@@ -922,4 +924,28 @@ model RoleAssignment {
   @@index([userId])
   @@index([branchId])
   @@map("user_roles")
+}
+
+// ───────────── Blocked periods (closures with exact times) ─────────────
+
+/// A period in which no new booking can be made: one branch (branchId) or every branch (branchId null), with exact
+/// start and end instants (may span several days). Existing bookings are not touched. Never deleted: cancelledAt.
+/// Staff-level blocking uses StaffTimeOff instead.
+model BlockedPeriod {
+  id              String    @id @default(cuid())
+  branchId        String?   @map("branch_id")
+  startsAt        DateTime  @map("starts_at") @db.Timestamptz(3)
+  endsAt          DateTime  @map("ends_at") @db.Timestamptz(3)
+  reason          String?
+  createdByUserId String    @map("created_by_user_id")
+  cancelledAt     DateTime? @map("cancelled_at") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  branch    Branch? @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  createdBy User    @relation("BlockedPeriodCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+
+  @@index([startsAt, endsAt])
+  @@index([branchId, startsAt])
+  @@map("blocked_periods")
 }

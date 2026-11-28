@@ -5,8 +5,10 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { BUSINESS_TIMEZONE, findShiftOverlap, fromDbDate, isLocalDate, isValidShift, toDbDate, weekdayOf } from '../staff/staff-rules.js';
 import {
   BUSINESS_UTC_OFFSET,
+  blockedIntervalOnDate,
   computeDayAvailability,
   staffForSlot,
+  toInstant,
   type DayAvailabilityInput,
   type Interval,
   type TimeRange,
@@ -135,6 +137,13 @@ export class AvailabilityService {
     const holiday = await this.prisma.holiday.count({
       where: { active: true, startDate: { lte: day }, endDate: { gte: day }, OR: [{ branchId: null }, { branchId: branch.id }] },
     });
+    // Blocked periods of this branch or of all branches overlapping the local day (no new bookings inside them).
+    const dayStart = new Date(toInstant(query.date, 0));
+    const dayEnd = new Date(toInstant(query.date, 24 * 60));
+    const blockedRows = await this.prisma.blockedPeriod.findMany({
+      where: { cancelledAt: null, startsAt: { lt: dayEnd }, endsAt: { gt: dayStart }, OR: [{ branchId: null }, { branchId: branch.id }] },
+    });
+    const blocked = blockedRows.map((b) => blockedIntervalOnDate(query.date, b.startsAt, b.endsAt)).filter((i): i is Interval => i !== null);
     const hourRows = await this.prisma.branchHours.findMany({ where: { branchId: branch.id } });
     const branchHours: TimeRange[] | null = hourRows.length === 0
       ? null
@@ -163,6 +172,7 @@ export class AvailabilityService {
         maxDaysAhead: MAX_DAYS_AHEAD,
         branchHours,
         holiday: holiday > 0,
+        blocked,
         staff: staffIds.map((id) => ({
           staffId: id,
           shifts: shifts.filter((s) => s.staffId === id).map((s) => ({ startTime: s.startTime, endTime: s.endTime })),

@@ -24,7 +24,7 @@ function cmp(a: any, b: any): number {
 export class FakePrisma {
   tables: Tables = {
     user: [], staff: [], staffService: [], staffWeeklyShift: [], staffScheduleException: [], staffTimeOff: [],
-    holiday: [], notification: [], auditLog: [], branch: [], service: [], booking: [], coupon: [], couponRedemption: [], automaticDiscount: [], loyaltyTransaction: [], loyaltySettings: [], walletTransaction: [], commission: [],
+    holiday: [], notification: [], auditLog: [], branch: [], service: [], booking: [], coupon: [], couponRedemption: [], automaticDiscount: [], loyaltyTransaction: [], loyaltySettings: [], walletTransaction: [], commission: [], blockedPeriod: [],
   };
 
   /** Relation resolvers used by where-filters and includes. */
@@ -220,6 +220,8 @@ export class FakePrisma {
   walletTransaction = this.model('walletTransaction', 'wal');
   /** W2-F3: staff commissions (earned by the booking/payment services). */
   commission = this.model('commission', 'com');
+  /** Blocked periods (read by availability). */
+  blockedPeriod = this.model('blockedPeriod', 'blk');
 
   /** Row lock used by the services: returns the row if it exists. */
   async $queryRaw(strings: TemplateStringsArray, ...values: unknown[]) {
@@ -270,6 +272,7 @@ function defaults(table: string): Row {
     case 'notification': return { readAt: null, data: null };
     case 'auditLog': return { before: null, after: null };
     case 'commission': return { status: 'EARNED', earnedAt: new Date(), paidAt: null, paidByUserId: null };
+    case 'blockedPeriod': return { cancelledAt: null, reason: null };
     default: return {};
   }
 }

@@ -243,7 +243,7 @@ await check('a/j. every ADMIN route has @Permissions, and a legacy admin (no ass
       assert.equal(await w.guard.canActivate(ctx(cls, m, admin('adm-root'))), true, `${name}.${m}`);
     }
   }
-  assert.equal(adminRoutes, 77, '70 annotated F1–F7/W2 routes + 6 role routes + GET /users');
+  assert.equal(adminRoutes, 80, '70 annotated F1–F7/W2 routes + 6 role routes + GET /users + 3 blocked-period routes');
 });
 
 await check('b. ACCOUNTANT: payments confirm/reject and commission payouts allowed; staff:update, roles and reviews denied', async () => {

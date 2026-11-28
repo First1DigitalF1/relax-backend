@@ -55,6 +55,8 @@ export interface DayAvailabilityInput {
   /** null = the branch has no structured hours (no branch-level limit). [] = closed that weekday. */
   branchHours: TimeRange[] | null;
   holiday: boolean;
+  /** Blocked periods of the branch (or all branches) on the date, minutes since local midnight: no new bookings. */
+  blocked?: Interval[];
   staff: StaffDayInput[];
 }
 
@@ -161,11 +163,20 @@ export function staffWorkingIntervals(staff: StaffDayInput, date: string): Inter
   return clean(base);
 }
 
-/** Free intervals of one staff member on `date` (branch hours and busy time applied). */
-export function staffFreeIntervals(staff: StaffDayInput, date: string, branchHours: TimeRange[] | null): Interval[] {
+/** Free intervals of one staff member on `date` (branch hours, blocked periods and busy time applied). */
+export function staffFreeIntervals(staff: StaffDayInput, date: string, branchHours: TimeRange[] | null, blocked: Interval[] = []): Interval[] {
   let free = staffWorkingIntervals(staff, date);
   if (branchHours !== null) free = intersect(free, branchHours.map(rangeToInterval).filter((i): i is Interval => i !== null));
+  if (blocked.length > 0) free = subtract(free, blocked);
   return subtract(free, staff.busy);
+}
+
+/** A blocked period (instants) as minutes of the local business date, clipped to the day; null if it misses the day. */
+export function blockedIntervalOnDate(date: string, startsAt: Date, endsAt: Date): Interval | null {
+  const dayStart = Date.parse(toInstant(date, 0));
+  const start = Math.max(0, Math.floor((startsAt.getTime() - dayStart) / 60_000));
+  const end = Math.min(DAY_MINUTES, Math.ceil((endsAt.getTime() - dayStart) / 60_000));
+  return end > start ? { start, end } : null;
 }
 
 // ───────────── Slots ─────────────
@@ -197,7 +208,7 @@ export function computeDayAvailability(input: DayAvailabilityInput): DayAvailabi
   if (input.holiday) return { status: 'HOLIDAY', slots: [] };
 
   const earliest = ahead === 0 ? businessMinutesNow(input.now) + input.minLeadMinutes : 0;
-  const free = input.staff.map((s) => ({ staffId: s.staffId, free: staffFreeIntervals(s, input.date, input.branchHours) }));
+  const free = input.staff.map((s) => ({ staffId: s.staffId, free: staffFreeIntervals(s, input.date, input.branchHours, input.blocked ?? []) }));
   const slots: Slot[] = [];
   for (let start = 0; start + input.durationMinutes <= DAY_MINUTES; start += input.slotIntervalMinutes) {
     if (start < earliest) continue;
