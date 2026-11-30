@@ -1,4 +1,4 @@
-import { Controller, Get, Req } from '@nestjs/common';
+import { Controller, Get } from '@nestjs/common';
 import { ApiOkResponse, ApiProperty, ApiTags } from '@nestjs/swagger';
 import { Public } from '../auth/auth.decorators.js';
 
@@ -20,13 +20,5 @@ export class HealthController {
   @ApiOkResponse({ type: HealthDto })
   check(): HealthDto {
     return { status: 'ok' };
-  }
-
-  /** TEMPORARY probe (removed in the same slice): which client address the API sees, for the caller only. */
-  @Public()
-  @Get('client')
-  client(@Req() req: { ip?: string; headers: Record<string, unknown> }): Record<string, unknown> {
-    const h = req.headers;
-    return { ip: req.ip, xff: h['x-forwarded-for'], xRealIp: h['x-real-ip'], xVercelFwd: h['x-vercel-forwarded-for'], host: h['host'], via: h['x-vercel-proxied-for'] };
   }
 }
