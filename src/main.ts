@@ -18,6 +18,10 @@ async function bootstrap(): Promise<void> {
   app.setGlobalPrefix('api/v1');
   app.enableCors({
     origin: (process.env.CORS_ORIGINS ?? 'http://localhost:3000').split(',').map((o) => o.trim()),
+    // Local development calls the API cross-origin with the session cookie; production goes through the
+    // frontend's same-origin /api/v1 proxy.
+    credentials: true,
+    allowedHeaders: ['Content-Type', 'Accept', 'Authorization', 'X-Relax-CSRF'],
   });
   app.useGlobalPipes(appValidationPipe);
   app.enableShutdownHooks();

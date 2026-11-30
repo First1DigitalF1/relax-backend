@@ -7,6 +7,7 @@ import { ErrorCode } from '../common/error-codes.js';
 import type { UserRole } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ALLOW_PENDING_PASSWORD_KEY, IS_PUBLIC_KEY, ROLES_KEY, type AuthUser } from './auth.decorators.js';
+import { tokenFromRequest } from './session-cookie.js';
 import { tokenVersionOf, type JwtPayload } from './token-claims.js';
 
 /** The account state the guard needs on every request (W2: never trust only the token's claims). */
@@ -27,7 +28,7 @@ export function isLiveSession(account: GuardAccount | null, payload: JwtPayload)
 }
 
 /**
- * Global guard: verifies the Bearer JWT, enforces @Roles(), then re-reads the account so that a deactivated or
+ * Global guard: verifies the session JWT (Bearer header or httpOnly cookie), enforces @Roles(), then re-reads the account so that a deactivated or
  * unlinked account, a changed role, or a revoked session (token version behind the account's) loses access
  * immediately instead of when the 12 h token expires (W2).
  * Accounts with a temporary password may only call routes marked @AllowPendingPasswordChange(). Deny by default.
@@ -51,13 +52,14 @@ export class AuthGuard implements CanActivate {
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const targets = [context.getHandler(), context.getClass()];
     const req = context.switchToHttp().getRequest<Request & { user?: AuthUser }>();
-    const header = req.headers.authorization ?? '';
-    const token = header.startsWith('Bearer ') ? header.slice(7) : undefined;
+    // Bearer header (scripts) or the httpOnly session cookie (browsers); see session-cookie.ts for the CSRF rule.
+    const { token, csrfMissing } = tokenFromRequest(req);
 
     if (this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, targets)) {
       // Public route: a valid token of a live account only enriches the request (e.g. admins also see inactive
-      // items); an invalid/expired token or a disabled/changed account is simply treated as anonymous.
-      if (token) {
+      // items); an invalid/expired token or a disabled/changed account is simply treated as anonymous, and so is a
+      // cookie on a write without the CSRF header.
+      if (token && !csrfMissing) {
         try {
           const payload = await this.jwt.verifyAsync<JwtPayload>(token);
           const account = await this.loadAccount(payload.sub);
@@ -72,6 +74,7 @@ export class AuthGuard implements CanActivate {
     }
 
     if (!token) throw new AppException(ErrorCode.UNAUTHENTICATED, HttpStatus.UNAUTHORIZED);
+    if (csrfMissing) throw new AppException(ErrorCode.CSRF_REQUIRED, HttpStatus.FORBIDDEN);
 
     let payload: JwtPayload;
     try {

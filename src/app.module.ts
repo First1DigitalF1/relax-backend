@@ -8,6 +8,8 @@ import { CitiesModule } from './cities/cities.module.js';
 import { validateEnv } from './common/env.js';
 import { AllExceptionsFilter } from './common/http-exception.filter.js';
 import { throttlerOptions } from './common/rate-limit.js';
+import { HybridThrottlerStorage } from './common/rate-limit-storage.js';
+import { PrismaService } from './prisma/prisma.service.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { ServicesModule } from './services/services.module.js';
 import { PackagesModule } from './packages/packages.module.js';
@@ -33,7 +35,12 @@ import { GiftCardsModule } from './gift-cards/gift-cards.module.js';
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true, validate: validateEnv }),
-    ThrottlerModule.forRoot(throttlerOptions),
+    // Strict limits count in Postgres (shared by every serverless instance); see common/rate-limit-storage.ts.
+    ThrottlerModule.forRootAsync({
+      imports: [PrismaModule],
+      inject: [PrismaService],
+      useFactory: (prisma: PrismaService) => ({ ...throttlerOptions, storage: new HybridThrottlerStorage(prisma) }),
+    }),
     PrismaModule,
     // W2: global services used by auth and the staff modules
     AuditModule,

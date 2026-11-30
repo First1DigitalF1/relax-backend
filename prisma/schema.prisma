@@ -949,3 +949,15 @@ model BlockedPeriod {
   @@index([branchId, startsAt])
   @@map("blocked_periods")
 }
+
+/// Shared counters for the strict rate limits (sign-in, password, gift card redemption), so every API instance
+/// (serverless functions on Vercel) sees the same attempts. Keys are SHA-256 hashes: no raw email or IP stored.
+model RateLimitHit {
+  key          String    @id
+  hits         Int
+  expiresAt    DateTime  @map("expires_at") @db.Timestamptz(3)
+  blockedUntil DateTime? @map("blocked_until") @db.Timestamptz(3)
+
+  @@index([expiresAt])
+  @@map("rate_limit_hits")
+}

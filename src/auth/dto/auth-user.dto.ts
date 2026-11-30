@@ -14,6 +14,17 @@ export class AuthUserDto {
   emailVerified!: boolean;
 }
 
+/** What the browser receives: the token itself travels only in the httpOnly session cookie. */
+export class SessionResponseDto {
+  @ApiProperty({ example: '12h' }) expiresIn!: string;
+  @ApiProperty({ type: AuthUserDto }) user!: AuthUserDto;
+}
+
+export class LogoutResponseDto {
+  @ApiProperty({ example: true }) signedOut!: true;
+}
+
+/** Service result (token included); the controller moves the token into the cookie. */
 export class LoginResponseDto {
   @ApiProperty() accessToken!: string;
   @ApiProperty({ example: '12h' }) expiresIn!: string;

@@ -1,30 +1,53 @@
-import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Post, Res } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import type { Response } from 'express';
 import { ApiForbiddenResponse, ApiOkResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { LoginRateLimit } from '../common/rate-limit.js';
 import { ApiAuthErrors, ApiRateLimitError, ApiValidationError, ErrorResponseDto } from '../common/swagger.js';
 import { AllowPendingPasswordChange, CurrentUser, Public, type AuthUser } from './auth.decorators.js';
 import { AuthService } from './auth.service.js';
-import { AuthUserDto, LoginResponseDto } from './dto/auth-user.dto.js';
+import { AuthUserDto, LoginResponseDto, LogoutResponseDto, SessionResponseDto } from './dto/auth-user.dto.js';
+import { clearSessionCookie, setSessionCookie } from './session-cookie.js';
 import { ChangePasswordDto } from './dto/change-password.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 
 @ApiTags('auth')
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly auth: AuthService) {}
+  constructor(
+    private readonly auth: AuthService,
+    private readonly jwt: JwtService,
+  ) {}
+
+  /** Puts the token in the httpOnly cookie (expiring with the token) and returns only the account. */
+  private toSession(res: Response, session: LoginResponseDto): SessionResponseDto {
+    const exp = (this.jwt.decode(session.accessToken) as { exp?: number } | null)?.exp ?? Math.floor(Date.now() / 1000) + 12 * 3600;
+    setSessionCookie(res, session.accessToken, exp);
+    return { expiresIn: session.expiresIn, user: session.user };
+  }
 
   /** Email + password login (admin/staff). Limited to 5 attempts per minute per IP + email. */
   @Public()
   @LoginRateLimit()
   @Post('login')
   @HttpCode(200)
-  @ApiOkResponse({ type: LoginResponseDto })
+  @ApiOkResponse({ type: SessionResponseDto, description: 'Sets the httpOnly session cookie' })
   @ApiValidationError()
   @ApiUnauthorizedResponse({ type: ErrorResponseDto, description: 'AUTH_INVALID_CREDENTIALS' })
   @ApiForbiddenResponse({ type: ErrorResponseDto, description: 'AUTH_ACCOUNT_DISABLED' })
   @ApiRateLimitError()
-  login(@Body() dto: LoginDto): Promise<LoginResponseDto> {
-    return this.auth.login(dto.email, dto.password);
+  async login(@Body() dto: LoginDto, @Res({ passthrough: true }) res: Response): Promise<SessionResponseDto> {
+    return this.toSession(res, await this.auth.login(dto.email, dto.password));
+  }
+
+  /** Clears the session cookie. Public, so an expired session can still sign out cleanly. */
+  @Public()
+  @Post('logout')
+  @HttpCode(200)
+  @ApiOkResponse({ type: LogoutResponseDto })
+  logout(@Res({ passthrough: true }) res: Response): LogoutResponseDto {
+    clearSessionCookie(res);
+    return { signedOut: true };
   }
 
   /** Also allowed while a temporary password is pending (the frontend reads mustChangePassword here). */
@@ -39,17 +62,21 @@ export class AuthController {
   /**
    * W2: change the caller's own password. The only protected route (besides /auth/me) open to an account with a
    * temporary password. Errors: AUTH_CURRENT_PASSWORD_INVALID (400), AUTH_PASSWORD_REUSED (400), VALIDATION_FAILED.
-   * Success revokes every earlier token of the account (tokenVersion + 1) and returns a fresh session token.
+   * Success revokes every earlier token of the account (tokenVersion + 1) and sets a fresh session cookie.
    */
   @AllowPendingPasswordChange()
   @LoginRateLimit()
   @Post('change-password')
   @HttpCode(200)
-  @ApiOkResponse({ type: LoginResponseDto })
+  @ApiOkResponse({ type: SessionResponseDto, description: 'Replaces the session cookie' })
   @ApiValidationError()
   @ApiAuthErrors()
   @ApiRateLimitError()
-  changePassword(@CurrentUser() user: AuthUser, @Body() dto: ChangePasswordDto): Promise<LoginResponseDto> {
-    return this.auth.changePassword(user.id, dto.currentPassword, dto.newPassword);
+  async changePassword(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: ChangePasswordDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<SessionResponseDto> {
+    return this.toSession(res, await this.auth.changePassword(user.id, dto.currentPassword, dto.newPassword));
   }
 }

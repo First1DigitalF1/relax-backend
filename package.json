@@ -24,6 +24,7 @@
     "test:service-pricing": "tsx scripts/service-pricing.test.ts",
     "test:staff-rules": "tsx scripts/staff-rules.test.ts",
     "test:staff": "tsx scripts/staff-access.test.ts",
+    "test:session-cookie": "tsx scripts/session-cookie.test.ts",
     "test:customers": "tsx scripts/customers.test.ts",
     "test:coupons": "tsx scripts/coupons.test.ts",
     "test:automatic-discounts": "tsx scripts/automatic-discounts.test.ts",
