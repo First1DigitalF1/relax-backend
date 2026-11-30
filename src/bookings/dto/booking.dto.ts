@@ -106,6 +106,8 @@ export class BookingQuoteDto {
 /** Customer view: no staff identity, no internal pricing breakdown. */
 export class CustomerBookingDto {
   @ApiProperty() id!: string;
+  /** Slice 2: set for a package booking (serviceNameAr / servicePrice then hold the package). */
+  @ApiProperty({ type: String, nullable: true }) packageId!: string | null;
   @ApiProperty({ enum: BookingStatus }) status!: BookingStatus;
   @ApiProperty() date!: string;
   @ApiProperty() startTime!: string;

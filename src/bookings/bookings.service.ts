@@ -600,6 +600,7 @@ const slotUnavailable = () => new AppException(ErrorCode.BOOKING_SLOT_UNAVAILABL
 function toCustomerDto(b: BookingRow): CustomerBookingDto {
   return {
     id: b.id,
+    packageId: b.packageId ?? null,
     status: b.status,
     date: fromDbDate(b.date),
     startTime: b.startTime,
