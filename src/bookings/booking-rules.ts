@@ -51,6 +51,12 @@ export function customerCancellationFeePercent(startsAt: Date, now: Date): numbe
   return 100;
 }
 
+/** Slice 3: a customer may move an active booking herself only while it is still free to cancel (>= 12 h ahead). */
+export const CUSTOMER_RESCHEDULE_MIN_HOURS = 12;
+export function canCustomerReschedule(status: BookingStatus, startsAt: Date, now: Date): boolean {
+  return ACTIVE_BOOKING_STATUSES.includes(status) && startsAt.getTime() - now.getTime() >= CUSTOMER_RESCHEDULE_MIN_HOURS * 3_600_000;
+}
+
 export const canCustomerCancel = (status: BookingStatus): boolean => ACTIVE_BOOKING_STATUSES.includes(status);
 
 /** Half-open minute intervals on one local day overlap (touching bookings do not). */

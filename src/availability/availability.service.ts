@@ -25,7 +25,7 @@ export const MAX_DAYS_AHEAD = 60;
  * implementation returns nothing; P4 replaces it with real bookings (and re-checks inside the booking transaction).
  */
 export interface StaffBusySource {
-  busyIntervals(staffIds: string[], date: string): Promise<Map<string, Interval[]>>;
+  busyIntervals(staffIds: string[], date: string, excludeBookingId?: string): Promise<Map<string, Interval[]>>;
 }
 export const STAFF_BUSY_SOURCE = Symbol('STAFF_BUSY_SOURCE');
 export class NoBookingsBusySource implements StaffBusySource {
@@ -41,6 +41,8 @@ export interface AvailabilityQuery {
   branchId: string;
   date: string;
   addonIds?: string[];
+  /** Slice 3 (reschedule): the booking being moved does not block its own new time. */
+  excludeBookingId?: string;
 }
 
 /** P3: customer availability from staff schedules, time off, holidays, branch hours and (later) bookings. */
@@ -187,7 +189,7 @@ export class AvailabilityService {
       this.prisma.staffWeeklyShift.findMany({ where: { staffId: { in: staffIds }, weekday } }),
       this.prisma.staffScheduleException.findMany({ where: { staffId: { in: staffIds }, date: day, cancelledAt: null } }),
       this.prisma.staffTimeOff.findMany({ where: { staffId: { in: staffIds }, cancelledAt: null, startDate: { lte: day }, endDate: { gte: day } } }),
-      this.busy.busyIntervals(staffIds, query.date),
+      this.busy.busyIntervals(staffIds, query.date, query.excludeBookingId),
     ]);
 
     return {

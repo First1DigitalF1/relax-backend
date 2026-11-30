@@ -18,7 +18,7 @@ import { assertCouponApplied, couponNotApplicable, loadAutomaticDiscounts, loadC
 import { fromDbDate, toDbDate, toMinutes } from '../staff/staff-rules.js';
 import {
   ACTIVE_BOOKING_STATUSES,
-  canCustomerCancel,
+  canCustomerCancel, canCustomerReschedule,
   checkAdminTransition,
   checkStaffTransition,
   customerCancellationFeePercent,
@@ -308,6 +308,64 @@ export class BookingsService {
       await this.notifier?.record(tx, { ...bookingEvent('BOOKING_CANCELLED', booking), feePercent: fee });
     });
     await this.notifier?.email({ ...bookingEvent('BOOKING_CANCELLED', booking), feePercent: fee });
+    return this.getOwn(customer.id, id);
+  }
+
+  /**
+   * Slice 3: the customer moves her own booking to another free time (same service or package, add-ons, branch and
+   * price snapshot). Allowed while it is still free to cancel (>= 12 h before the current start). Same locks and
+   * re-checks as creation; the current staff member is kept when free at the new time, otherwise another qualified one.
+   */
+  async rescheduleOwn(customer: AuthUser, id: string, dto: { date: string; startTime: string }, now: Date = new Date()): Promise<CustomerBookingDto> {
+    const booking = await this.withAddons(this.prisma, await this.findOwned(customer.id, id));
+    if (!canCustomerReschedule(booking.status, booking.startsAt, now)) throw new AppException(ErrorCode.BOOKING_CANNOT_RESCHEDULE, HttpStatus.CONFLICT);
+    const query = {
+      ...(booking.packageId ? { packageId: booking.packageId } : { serviceId: booking.serviceId }),
+      branchId: booking.branchId, date: dto.date, startTime: dto.startTime,
+      addonIds: booking.addons.map((a) => a.addonId), excludeBookingId: id,
+    };
+    const ordered = (ids: string[]) => [...ids].sort((a, b) => (a === booking.staffId ? -1 : b === booking.staffId ? 1 : a.localeCompare(b)));
+    const candidates = ordered(await this.availability.staffAvailableAt(query, now));
+    if (candidates.length === 0) throw slotUnavailable();
+    const start = toMinutes(dto.startTime);
+    const end = start + booking.durationMinutes;
+    const endTime = `${String(Math.floor(end / 60)).padStart(2, '0')}:${String(end % 60).padStart(2, '0')}`;
+    const startsAt = new Date(toInstant(dto.date, start));
+    const endsAt = new Date(toInstant(dto.date, end));
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${customer.id} FOR UPDATE`;
+      const own = await tx.booking.findMany({
+        where: { customerId: customer.id, id: { not: id }, status: { in: [...ACTIVE_BOOKING_STATUSES] }, endsAt: { gte: now } },
+        select: { startsAt: true, endsAt: true },
+      });
+      if (own.some((b) => b.startsAt.getTime() < endsAt.getTime() && startsAt.getTime() < b.endsAt.getTime())) {
+        throw new AppException(ErrorCode.BOOKING_CUSTOMER_OVERLAP, HttpStatus.CONFLICT);
+      }
+      for (const staffId of candidates) {
+        await tx.$queryRaw`SELECT id FROM staff WHERE id = ${staffId} FOR UPDATE`;
+        if (!(await this.availability.staffAvailableAt(query, now)).includes(staffId)) continue;
+        const taken = await tx.booking.findMany({
+          where: { staffId, id: { not: id }, date: toDbDate(dto.date), status: { in: [...ACTIVE_BOOKING_STATUSES] } },
+          select: { startTime: true, endTime: true },
+        });
+        if (taken.some((b) => minutesOverlap({ start, end }, { start: toMinutes(b.startTime), end: toMinutes(b.endTime) }))) continue;
+        const changed = await tx.booking.updateMany({
+          where: { id, customerId: customer.id, status: booking.status, startsAt: booking.startsAt },
+          data: { staffId, date: toDbDate(dto.date), startTime: dto.startTime, endTime, startsAt, endsAt },
+        });
+        if (changed.count !== 1) throw new AppException(ErrorCode.BOOKING_CANNOT_RESCHEDULE, HttpStatus.CONFLICT);
+        await this.audit.record(tx, {
+          actorUserId: customer.id,
+          action: 'BOOKING_RESCHEDULED_BY_CUSTOMER',
+          entityType: 'BOOKING',
+          entityId: id,
+          before: { date: booking.startsAt.toISOString(), staffChanged: false },
+          after: { date: startsAt.toISOString(), staffChanged: staffId !== booking.staffId },
+        });
+        return;
+      }
+      throw slotUnavailable();
+    });
     return this.getOwn(customer.id, id);
   }
 

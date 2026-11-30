@@ -5,6 +5,12 @@ import { Trim } from '../../common/validation.js';
 import { COUPON_CODE } from '../../coupons/dto/coupon.dto.js';
 import { BookingPaymentStatus, BookingStatus } from '../../generated/prisma/enums.js';
 
+/** Slice 3: new local date and start time (a start offered by GET /availability/slots). */
+export class RescheduleBookingDto {
+  @ApiProperty({ example: '2026-12-02' }) @Matches(/^\d{4}-\d{2}-\d{2}$/) date!: string;
+  @ApiProperty({ example: '11:00' }) @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) startTime!: string;
+}
+
 export class CreateBookingDto {
   /** Exactly one of serviceId / packageId. */
   @ApiPropertyOptional() @IsOptional() @IsString() @MinLength(1) @MaxLength(100) serviceId?: string;

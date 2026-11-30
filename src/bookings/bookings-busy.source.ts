@@ -10,9 +10,12 @@ import { ACTIVE_BOOKING_STATUSES } from './booking-rules.js';
 export class PrismaBookingsBusySource implements StaffBusySource {
   constructor(private readonly prisma: PrismaService) {}
 
-  async busyIntervals(staffIds: string[], date: string): Promise<Map<string, Interval[]>> {
+  async busyIntervals(staffIds: string[], date: string, excludeBookingId?: string): Promise<Map<string, Interval[]>> {
     const rows = await this.prisma.booking.findMany({
-      where: { staffId: { in: staffIds }, date: toDbDate(date), status: { in: [...ACTIVE_BOOKING_STATUSES] } },
+      where: {
+        staffId: { in: staffIds }, date: toDbDate(date), status: { in: [...ACTIVE_BOOKING_STATUSES] },
+        ...(excludeBookingId ? { id: { not: excludeBookingId } } : {}),
+      },
       select: { staffId: true, startTime: true, endTime: true },
     });
     const map = new Map<string, Interval[]>();

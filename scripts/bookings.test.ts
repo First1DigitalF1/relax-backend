@@ -948,4 +948,33 @@ await check('safe retries: the same requestId returns the same booking (sequenti
   await assert.rejects(Promise.resolve().then(() => v.transform({ ...req(), requestId: 'bad key!' }, { type: 'body', metatype: CreateBookingDto })));
 });
 
+
+// ───────────── Slice 3: customer reschedule ─────────────
+
+await check('reschedule: moves to a free time (same staff kept, can overlap its own old slot), price snapshot kept, audited', async () => {
+  const { db, service } = world();
+  const b = await service.create(alice, req({ addonIds: ['add-1'] }), NOW); // 10:00-11:30, st-a
+  const moved = await service.rescheduleOwn(alice, b.id, { date: DATE, startTime: '10:30' }, NOW);
+  assert.equal(moved.startTime, '10:30');
+  assert.equal(moved.endTime, '12:00', 'duration kept (service + add-on)');
+  assert.equal(moved.pricing.totalPayable, b.pricing.totalPayable);
+  const row = db.tables.booking![0]!;
+  assert.equal(row.staffId, 'st-a', 'current staff kept');
+  assert.equal(row.startsAt.toISOString(), '2026-12-01T07:30:00.000Z');
+  assert.ok(db.tables.auditLog!.some((a) => a.action === 'BOOKING_RESCHEDULED_BY_CUSTOMER' && a.entityId === b.id));
+});
+
+await check('reschedule: another staff member when the current one is busy; refused when nobody is free, too late, not owned, or overlapping', async () => {
+  const { db, service } = world();
+  const mine = await service.create(alice, req({ startTime: '10:00' }), NOW); // st-a 10-11
+  await service.create(bob, req({ startTime: '12:00' }), NOW); // st-a 12-13
+  await service.rescheduleOwn(alice, mine.id, { date: DATE, startTime: '12:00' }, NOW);
+  assert.equal(db.tables.booking!.find((b) => b.id === mine.id)!.staffId, 'st-b', 'moved to the free staff member');
+  await service.create(carol, req({ startTime: '10:00' }), NOW);
+  await rejects(service.rescheduleOwn(alice, mine.id, { date: DATE, startTime: '15:00' }, NOW), 'BOOKING_SLOT_UNAVAILABLE', 409);
+  await rejects(service.rescheduleOwn(bob, mine.id, { date: DATE, startTime: '10:00' }, NOW), 'BOOKING_NOT_FOUND', 404);
+  const late = new Date('2026-12-01T00:30:00Z'); // 03:30 Riyadh, under 12 h before 12:00
+  await rejects(service.rescheduleOwn(alice, mine.id, { date: DATE, startTime: '13:00' }, late), 'BOOKING_CANNOT_RESCHEDULE', 409);
+});
+
 console.log(`\n${passed} checks passed`);

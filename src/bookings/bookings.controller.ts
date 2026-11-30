@@ -7,7 +7,7 @@ import {
   AdminBookingDto,
   AdminBookingQueryDto,
   BookingQuoteDto,
-  CancelBookingDto,
+  CancelBookingDto, RescheduleBookingDto,
   CreateBookingDto,
   CustomerBookingDto,
   StaffBookingDto,
@@ -140,5 +140,15 @@ export class MyBookingsController {
   @ApiConflictResponse({ type: ErrorResponseDto, description: 'BOOKING_CANNOT_CANCEL' })
   cancel(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: CancelBookingDto): Promise<CustomerBookingDto> {
     return this.bookings.cancelOwn(user, id, dto.reason);
+  }
+
+  /** Slice 3: move the booking to another free time (>= 12 h before the current start; same price). */
+  @Post(':id/reschedule')
+  @HttpCode(200)
+  @ApiOkResponse({ type: CustomerBookingDto })
+  @ApiNotFoundError('BOOKING_NOT_FOUND')
+  @ApiConflictResponse({ type: ErrorResponseDto, description: 'BOOKING_CANNOT_RESCHEDULE, BOOKING_SLOT_UNAVAILABLE, BOOKING_CUSTOMER_OVERLAP' })
+  reschedule(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: RescheduleBookingDto): Promise<CustomerBookingDto> {
+    return this.bookings.rescheduleOwn(user, id, dto);
   }
 }
