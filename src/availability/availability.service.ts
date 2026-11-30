@@ -35,7 +35,9 @@ export class NoBookingsBusySource implements StaffBusySource {
 }
 
 export interface AvailabilityQuery {
-  serviceId: string;
+  /** Exactly one of serviceId / packageId (slice 2: a package is one visit with its own duration). */
+  serviceId?: string;
+  packageId?: string;
   branchId: string;
   date: string;
   addonIds?: string[];
@@ -60,7 +62,8 @@ export class AvailabilityService {
       date: query.date,
       timezone: BUSINESS_TIMEZONE,
       utcOffset: BUSINESS_UTC_OFFSET,
-      serviceId: query.serviceId,
+      serviceId: query.serviceId ?? null,
+      packageId: query.packageId ?? null,
       branchId: query.branchId,
       durationMinutes: input.durationMinutes,
       slotIntervalMinutes: SLOT_INTERVAL_MINUTES,
@@ -117,16 +120,38 @@ export class AvailabilityService {
     }
   }
 
-  private async buildDayInput(query: AvailabilityQuery, now: Date): Promise<{ input: DayAvailabilityInput }> {
-    if (!isLocalDate(query.date)) throw new AppException(ErrorCode.INVALID_DATE_RANGE, HttpStatus.BAD_REQUEST, { reason: 'INVALID_DATE' });
-
+  /**
+   * What is being booked: a service (+ its active add-ons) or a package (slice 2: public package, its own duration, no
+   * add-ons). Same visibility rules as the catalog: inactive services or categories make it unavailable.
+   */
+  async resolveOffer(query: Pick<AvailabilityQuery, 'serviceId' | 'packageId' | 'addonIds'>): Promise<{ serviceIds: string[]; durationMinutes: number }> {
+    if (Boolean(query.serviceId) === Boolean(query.packageId)) {
+      throw new AppException(ErrorCode.VALIDATION_FAILED, HttpStatus.BAD_REQUEST, { reason: 'SERVICE_OR_PACKAGE' });
+    }
+    if (query.packageId) {
+      if ((query.addonIds ?? []).length > 0) throw new AppException(ErrorCode.ADDON_NOT_FOUND, HttpStatus.BAD_REQUEST);
+      const pkg = await this.prisma.servicePackage.findUnique({
+        where: { id: query.packageId },
+        include: { items: { orderBy: { sortOrder: 'asc' }, include: { service: { include: { category: true } } } } },
+      });
+      if (!pkg || !pkg.active || pkg.items.length === 0 || pkg.items.some((i) => !i.service.active || !i.service.category?.active)) {
+        throw new AppException(ErrorCode.PACKAGE_NOT_FOUND, HttpStatus.NOT_FOUND);
+      }
+      return { serviceIds: pkg.items.map((i) => i.serviceId), durationMinutes: pkg.durationMinutes };
+    }
     // Service: public visibility rule (service AND its category active). Add-ons must be active add-ons of it.
     const service = await this.prisma.service.findUnique({ where: { id: query.serviceId }, include: { category: true, addons: true } });
     if (!service || !service.active || !service.category?.active) throw new AppException(ErrorCode.SERVICE_NOT_FOUND, HttpStatus.NOT_FOUND);
     const addonIds = query.addonIds ?? [];
     const addons = addonIds.map((id) => service.addons.find((a) => a.id === id && a.active));
     if (addons.some((a) => !a)) throw new AppException(ErrorCode.ADDON_NOT_FOUND, HttpStatus.BAD_REQUEST);
-    const durationMinutes = service.durationMinutes + addons.reduce((sum, a) => sum + (a?.durationMinutes ?? 0), 0);
+    return { serviceIds: [service.id], durationMinutes: service.durationMinutes + addons.reduce((sum, a) => sum + (a?.durationMinutes ?? 0), 0) };
+  }
+
+  private async buildDayInput(query: AvailabilityQuery, now: Date): Promise<{ input: DayAvailabilityInput }> {
+    if (!isLocalDate(query.date)) throw new AppException(ErrorCode.INVALID_DATE_RANGE, HttpStatus.BAD_REQUEST, { reason: 'INVALID_DATE' });
+
+    const { serviceIds, durationMinutes } = await this.resolveOffer(query);
 
     // Branch: visitor rule (branch AND its city active).
     const branch = await this.prisma.branch.findUnique({ where: { id: query.branchId }, include: { city: true } });
@@ -149,10 +174,13 @@ export class AvailabilityService {
       ? null
       : hourRows.filter((h) => h.weekday === weekday).map((h) => ({ startTime: h.startTime, endTime: h.endTime }));
 
-    // Staff: active, assigned to this branch, performing this service.
-    const performers = await this.prisma.staffService.findMany({ where: { serviceId: service.id } });
+    // Staff: active, assigned to this branch, performing this service (for a package: every service in it).
+    const performers = await this.prisma.staffService.findMany({ where: { serviceId: { in: serviceIds } } });
+    const counts = new Map<string, number>();
+    for (const p of performers) counts.set(p.staffId, (counts.get(p.staffId) ?? 0) + 1);
+    const qualified = [...counts].filter(([, n]) => n === serviceIds.length).map(([id]) => id);
     const staffRows = await this.prisma.staff.findMany({
-      where: { id: { in: performers.map((p) => p.staffId) }, branchId: branch.id, active: true },
+      where: { id: { in: qualified }, branchId: branch.id, active: true },
     });
     const staffIds = staffRows.map((s) => s.id);
     const [shifts, exceptions, timeOff, busy] = await Promise.all([

@@ -49,6 +49,11 @@ export const MAX_ACTIVE_BOOKINGS_PER_CUSTOMER = 3;
 export const BOOKING_CANCELLED_PAYMENT_REASON = 'تم إلغاء الحجز';
 type BookingRow = Booking & { addons: BookingAddon[] };
 
+/** Internal: the request key was already used; the caller returns the existing booking. */
+class ReplayedRequest extends Error {}
+
+const hhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+
 /**
  * P4 bookings. Creation: P3 availability gives the candidate staff; then, in ONE transaction, each candidate's staff
  * row is locked (SELECT ... FOR UPDATE, in id order) and their active bookings on that date are re-checked before the
@@ -67,16 +72,39 @@ export class BookingsService {
 
   /** Catalog data for a request (prices from the current catalog; the client never sends amounts). */
   private async catalog(dto: CreateBookingDto) {
-    const service = await this.prisma.service.findUniqueOrThrow({ where: { id: dto.serviceId }, include: { addons: true } });
     const branch = await this.prisma.branch.findUniqueOrThrow({ where: { id: dto.branchId }, include: { city: true } });
-    const addons = (dto.addonIds ?? []).map((id) => service.addons.find((a) => a.id === id)!);
-    const durationMinutes = service.durationMinutes + addons.reduce((s, a) => s + a.durationMinutes, 0);
     const start = toMinutes(dto.startTime);
-    const end = start + durationMinutes;
-    const endTime = `${String(Math.floor(end / 60)).padStart(2, '0')}:${String(end % 60).padStart(2, '0')}`;
+    const endOf = (minutes: number) => {
+      const end = start + minutes;
+      return { end, endTime: hhmm(end) };
+    };
+    if (dto.packageId) {
+      // Slice 2: one visit at the package's own price and duration (availability already validated it).
+      const pkg = await this.prisma.servicePackage.findUniqueOrThrow({ where: { id: dto.packageId }, include: { items: { orderBy: { sortOrder: 'asc' } } } });
+      const first = pkg.items[0]!;
+      return {
+        service: { id: first.serviceId, nameAr: pkg.nameAr, price: pkg.price },
+        packageId: pkg.id as string | null,
+        branch,
+        addons: [] as { id: string; nameAr: string; price: Prisma.Decimal; durationMinutes: number }[],
+        durationMinutes: pkg.durationMinutes,
+        start,
+        ...endOf(pkg.durationMinutes),
+        discountable: new Prisma.Decimal(pkg.price),
+      };
+    }
+    const service = await this.prisma.service.findUniqueOrThrow({ where: { id: dto.serviceId }, include: { addons: true } });
+    const addons = (dto.addonIds ?? []).map((id) => service.addons.find((a) => a.id === id)!);
+    const durationMinutes = service.durationMinutes + addons.reduce((sum, a) => sum + a.durationMinutes, 0);
     const discountable = addons.reduce((sum, a) => sum.add(a.price), new Prisma.Decimal(service.price));
-    return { service, branch, addons, durationMinutes, start, end, endTime, discountable };
+    return { service, packageId: null as string | null, branch, addons, durationMinutes, start, ...endOf(durationMinutes), discountable };
   }
+
+  /** Packages are already discounted bundles: no coupon or automatic discount on top (one discount per order). */
+  private assertDiscountsAllowed(dto: CreateBookingDto): void {
+    if (dto.packageId && dto.couponCode) throw couponNotApplicable('NOT_SELECTED', { packageBooking: true });
+  }
+
 
   /**
    * P1 engine pricing. Candidates: the optional coupon (F2) and the active automatic discounts (F4). The engine keeps
@@ -110,17 +138,28 @@ export class BookingsService {
    * Read-only: no row is written or locked and no coupon use is reserved, so the booking re-checks everything.
    */
   async quote(customer: AuthUser, dto: CreateBookingDto, now: Date = new Date()): Promise<BookingQuoteDto> {
-    const query = { serviceId: dto.serviceId, branchId: dto.branchId, date: dto.date, addonIds: dto.addonIds ?? [], startTime: dto.startTime };
+    const query = { serviceId: dto.serviceId, packageId: dto.packageId, branchId: dto.branchId, date: dto.date, addonIds: dto.addonIds ?? [], startTime: dto.startTime };
+    this.assertDiscountsAllowed(dto);
     if ((await this.availability.staffAvailableAt(query, now)).length === 0) throw slotUnavailable();
     const cat = await this.catalog(dto);
     const coupon = dto.couponCode ? await loadCoupon(this.prisma, dto.couponCode, customer.id, false) : null;
     if (dto.couponCode && !coupon) throw couponNotApplicable('NOT_FOUND');
-    const p = this.price(cat, coupon, await loadAutomaticDiscounts(this.prisma), now);
+    const p = this.price(cat, coupon, cat.packageId ? [] : await loadAutomaticDiscounts(this.prisma), now);
     return { endTime: cat.endTime, durationMinutes: cat.durationMinutes, pricing: toPricingDto(p, coupon?.row.code ?? null) };
   }
 
   async create(customer: AuthUser, dto: CreateBookingDto, now: Date = new Date()): Promise<CustomerBookingDto> {
-    const query = { serviceId: dto.serviceId, branchId: dto.branchId, date: dto.date, addonIds: dto.addonIds ?? [], startTime: dto.startTime };
+    // Slice 2: a retry with the same request key returns the booking it already created (lost response, double tap).
+    const requestKey = dto.requestId ?? null;
+    const replay = async (): Promise<CustomerBookingDto | null> => {
+      if (!requestKey) return null;
+      const prior = await this.prisma.booking.findUnique({ where: { customerId_requestKey: { customerId: customer.id, requestKey } } });
+      return prior ? toCustomerDto(await this.withAddons(this.prisma, prior)) : null;
+    };
+    const earlier = await replay();
+    if (earlier) return earlier;
+    this.assertDiscountsAllowed(dto);
+    const query = { serviceId: dto.serviceId, packageId: dto.packageId, branchId: dto.branchId, date: dto.date, addonIds: dto.addonIds ?? [], startTime: dto.startTime };
     // Validates service + category, add-ons, branch + city, date window, schedules, holidays and existing bookings.
     const candidates = [...(await this.availability.staffAvailableAt(query, now))].sort();
     if (candidates.length === 0) throw slotUnavailable();
@@ -130,10 +169,16 @@ export class BookingsService {
     const startsAt = new Date(toInstant(dto.date, start));
     const endsAt = new Date(toInstant(dto.date, end));
 
-    const booking = await this.prisma.$transaction(async (tx) => {
+    let booking: Awaited<ReturnType<typeof this.prisma.booking.create>>;
+    try {
+    booking = await this.prisma.$transaction(async (tx) => {
       // Lock order, always: customer row -> coupon row (F2) -> staff rows (id order). Batch 3b: the customer row is
       // locked first, so concurrent requests of the same customer are checked one after the other.
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${customer.id} FOR UPDATE`;
+      // Same key committed by a concurrent request while this one waited for the lock: return that booking.
+      if (requestKey && (await tx.booking.findUnique({ where: { customerId_requestKey: { customerId: customer.id, requestKey } }, select: { id: true } }))) {
+        throw new ReplayedRequest();
+      }
       const own = await tx.booking.findMany({
         where: { customerId: customer.id, status: { in: [...ACTIVE_BOOKING_STATUSES] }, endsAt: { gte: now } },
         select: { startsAt: true, endsAt: true },
@@ -150,7 +195,7 @@ export class BookingsService {
       const coupon = dto.couponCode ? await loadCoupon(tx, dto.couponCode, customer.id, true) : null;
       if (dto.couponCode && !coupon) throw couponNotApplicable('NOT_FOUND');
       // F4: active automatic discounts are read in the same transaction (no usage limits, so no lock is needed).
-      const p = this.price(cat, coupon, await loadAutomaticDiscounts(tx), now);
+      const p = this.price(cat, coupon, cat.packageId ? [] : await loadAutomaticDiscounts(tx), now);
       for (const staffId of candidates) {
         await tx.$queryRaw`SELECT id FROM staff WHERE id = ${staffId} FOR UPDATE`;
         // Batch 3c: re-check the staff member's availability under the lock. Time-off, exceptions, weekly shifts and
@@ -167,6 +212,8 @@ export class BookingsService {
             customerId: customer.id,
             branchId: branch.id,
             serviceId: service.id,
+            packageId: cat.packageId,
+            requestKey,
             staffId,
             date: toDbDate(dto.date),
             startTime: dto.startTime,
@@ -218,6 +265,10 @@ export class BookingsService {
       }
       throw slotUnavailable();
     });
+    } catch (err) {
+      if (err instanceof ReplayedRequest) return (await replay())!;
+      throw err;
+    }
     await this.notifier?.email(bookingEvent('BOOKING_CREATED', booking)); // P7: only after the commit
     return toCustomerDto(await this.withAddons(this.prisma, booking));
   }

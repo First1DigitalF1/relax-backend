@@ -63,6 +63,8 @@ export class FakePrisma {
         if ('in' in cond && !(cond.in as unknown[]).includes(value)) return false;
         return true;
       }
+      // Compound unique keys (e.g. customerId_requestKey: { customerId, requestKey }) match their fields.
+      if (key.includes('_')) return this.match(table, row, cond as Row);
       const rel = this.relation(table, key, row);
       return rel != null && !Array.isArray(rel) && this.match(key === 'actor' ? 'user' : key, rel, cond);
     });

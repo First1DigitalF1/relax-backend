@@ -260,7 +260,8 @@ model ServicePackage {
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  items ServicePackageItem[]
+  items    ServicePackageItem[]
+  bookings Booking[]
 
   @@map("service_packages")
 }
@@ -478,6 +479,11 @@ model Booking {
   customerId             String               @map("customer_id")
   branchId               String               @map("branch_id")
   serviceId              String               @map("service_id")
+  /// Slice 2: a package booking (one visit, the package's own price and duration). serviceId is then the package's
+  /// first service and serviceNameAr / servicePrice hold the package name and price at booking time.
+  packageId              String?              @map("package_id")
+  /// Slice 2: optional client request key; the same key returns the same booking (safe retries).
+  requestKey             String?              @map("request_key")
   staffId                String               @map("staff_id")
   /// Local date (Asia/Riyadh) and local "HH:mm" times; startsAt/endsAt are the same instants in UTC.
   date                   DateTime             @db.Date
@@ -514,6 +520,7 @@ model Booking {
   customer            User                 @relation("CustomerBookings", fields: [customerId], references: [id], onDelete: Restrict)
   branch              Branch               @relation(fields: [branchId], references: [id], onDelete: Restrict)
   service             Service              @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  package             ServicePackage?      @relation(fields: [packageId], references: [id], onDelete: Restrict)
   staff               Staff                @relation(fields: [staffId], references: [id], onDelete: Restrict)
   addons              BookingAddon[]
   payments            Payment[]
@@ -522,6 +529,7 @@ model Booking {
   review              Review?
   commission          Commission?
 
+  @@unique([customerId, requestKey])
   @@index([staffId, date])
   @@index([customerId, createdAt])
   @@index([status, date])

@@ -49,16 +49,18 @@ class P4Fake extends FakePrisma {
   bookingAddon: Model;
   branchHours: Model;
   payment: Model; // cancellation rejects pending payments (Batch 3a)
+  servicePackage: Model; // slice 2: package bookings
   locks: string[] = [];
   private queue: Promise<unknown> = Promise.resolve();
   constructor() {
     super();
     const model = (t: string, p: string) => (this as unknown as { model: (t: string, p: string) => Model }).model(t, p);
-    Object.assign(this.tables, { booking: [], bookingAddon: [], branchHours: [], payment: [] });
+    Object.assign(this.tables, { booking: [], bookingAddon: [], branchHours: [], payment: [], servicePackage: [] });
     this.booking = model('booking', 'bk');
     this.bookingAddon = model('bookingAddon', 'ba');
     this.branchHours = model('branchHours', 'bh');
     this.payment = model('payment', 'pay');
+    this.servicePackage = model('servicePackage', 'pkg');
   }
   override async $queryRaw(strings: TemplateStringsArray, ...values: unknown[]) {
     if (/FOR UPDATE/.test(strings.join('?'))) this.locks.push(String(values[0]));
@@ -875,6 +877,75 @@ await check('routes: staff bookings are STAFF-only and not public; admin and cus
   assert.deepEqual(roles(BookingsController, 'create'), ['CLIENT']);
   for (const h of ['list', 'get', 'updateStatus']) assert.deepEqual(roles(BookingsController, h), ['ADMIN']);
   for (const h of ['list', 'get', 'cancel']) assert.deepEqual(roles(MyBookingsController, h), ['CLIENT']);
+});
+
+
+// ───────────── Slice 2: package bookings and safe retries ─────────────
+
+function addPackage(db: P4Fake, over: Record<string, unknown> = {}) {
+  db.tables.service!.push({ id: 'srv2', nameAr: 'تنظيف بشرة', active: true, durationMinutes: 45, price: D(200), category: { id: 'cat', active: true }, addons: [] });
+  db.tables.servicePackage!.push({
+    id: 'pkg', nameAr: 'باقة الاسترخاء', active: true, price: D(450), durationMinutes: 120,
+    items: [
+      { serviceId: 'srv', sortOrder: 1, service: { id: 'srv', active: true, category: { active: true } } },
+      { serviceId: 'srv2', sortOrder: 2, service: { id: 'srv2', active: true, category: { active: true } } },
+    ],
+    ...over,
+  });
+}
+
+await check('package booking: one visit at the package price and duration, staff must perform every service in it', async () => {
+  const { db, service, availability } = world(['st-a', 'st-b']);
+  addPackage(db);
+  db.tables.staffService!.push({ staffId: 'st-b', serviceId: 'srv2' }); // only st-b performs both services
+  const slots = await availability.getSlots({ packageId: 'pkg', branchId: 'br', date: DATE }, NOW);
+  assert.equal(slots.durationMinutes, 120);
+  assert.equal(slots.packageId, 'pkg');
+  assert.ok(slots.slots.every((s) => s.availableStaffCount === 1));
+  const b = await service.create(alice, req({ serviceId: undefined, packageId: 'pkg' }), NOW);
+  assert.equal(b.durationMinutes, 120);
+  assert.equal(b.endTime, '12:00');
+  assert.equal(b.serviceNameAr, 'باقة الاسترخاء');
+  assert.equal(b.pricing.discountableAmount, 450);
+  assert.equal(b.pricing.totalPayable, 475, 'package price + delivery fee');
+  const row = db.tables.booking!.at(-1)!;
+  assert.equal(row.staffId, 'st-b');
+  assert.equal(row.packageId, 'pkg');
+  assert.equal(row.serviceId, 'srv', 'first service of the package');
+});
+
+await check('package booking: no coupon or automatic discount on top; add-ons refused; inactive package or service refused; one of service/package', async () => {
+  const { db, service } = world();
+  addPackage(db);
+  for (const id of ['st-a', 'st-b']) db.tables.staffService!.push({ staffId: id, serviceId: 'srv2' });
+  addCoupon(db);
+  await couponRefused(service.create(alice, req({ serviceId: undefined, packageId: 'pkg', couponCode: 'WELCOME10' }), NOW), 'NOT_SELECTED');
+  addAuto(db);
+  const b = await service.create(alice, req({ serviceId: undefined, packageId: 'pkg' }), NOW);
+  assert.equal(b.pricing.discountAmount, 0, 'automatic discount not applied to a package');
+  await rejects(service.create(bob, req({ serviceId: undefined, packageId: 'pkg', addonIds: ['add-1'] }), NOW), 'ADDON_NOT_FOUND', 400);
+  await rejects(service.create(bob, req({ packageId: 'pkg' }), NOW), 'VALIDATION_FAILED', 400);
+  await rejects(service.create(bob, req({ serviceId: undefined }), NOW), 'VALIDATION_FAILED', 400);
+  db.tables.service!.find((s) => s.id === 'srv2')!.active = false;
+  db.tables.servicePackage![0]!.items[1].service.active = false;
+  await rejects(service.create(bob, req({ serviceId: undefined, packageId: 'pkg', startTime: '12:00' }), NOW), 'PACKAGE_NOT_FOUND', 404);
+});
+
+await check('safe retries: the same requestId returns the same booking (sequential and concurrent); other keys create new ones', async () => {
+  const { db, service } = world();
+  const a1 = await service.create(alice, req({ requestId: 'req-00000001' }), NOW);
+  const a2 = await service.create(alice, req({ requestId: 'req-00000001' }), NOW);
+  assert.equal(a2.id, a1.id);
+  assert.equal(db.tables.booking!.length, 1);
+  const [c1, c2] = await Promise.all([
+    service.create(bob, req({ startTime: '12:00', requestId: 'req-00000002' }), NOW),
+    service.create(bob, req({ startTime: '12:00', requestId: 'req-00000002' }), NOW),
+  ]);
+  assert.equal(c1.id, c2.id, 'concurrent retry gets the first booking, not an overlap error');
+  assert.equal(db.tables.booking!.length, 2);
+  await rejects(service.create(alice, req({ requestId: 'req-00000003' }), NOW), 'BOOKING_CUSTOMER_OVERLAP', 409);
+  const v = appValidationPipe;
+  await assert.rejects(Promise.resolve().then(() => v.transform({ ...req(), requestId: 'bad key!' }, { type: 'body', metatype: CreateBookingDto })));
 });
 
 console.log(`\n${passed} checks passed`);

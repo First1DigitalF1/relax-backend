@@ -6,7 +6,13 @@ import { COUPON_CODE } from '../../coupons/dto/coupon.dto.js';
 import { BookingPaymentStatus, BookingStatus } from '../../generated/prisma/enums.js';
 
 export class CreateBookingDto {
-  @ApiProperty() @IsString() @MinLength(1) @MaxLength(100) serviceId!: string;
+  /** Exactly one of serviceId / packageId. */
+  @ApiPropertyOptional() @IsOptional() @IsString() @MinLength(1) @MaxLength(100) serviceId?: string;
+  /** Slice 2: book a package (one visit at its own price and duration; no add-ons, coupons or automatic discounts). */
+  @ApiPropertyOptional() @IsOptional() @IsString() @MinLength(1) @MaxLength(100) packageId?: string;
+  /** Slice 2: client-generated key (8-64 chars); retrying with the same key returns the same booking. */
+  @ApiPropertyOptional({ example: '5b0e6c1e-0a3b-4c0e-9d3e-1f2a3b4c5d6e' })
+  @IsOptional() @Matches(/^[A-Za-z0-9-]{8,64}$/) requestId?: string;
   @ApiProperty() @IsString() @MinLength(1) @MaxLength(100) branchId!: string;
   @ApiProperty({ example: '2026-12-01', description: 'Local date (Asia/Riyadh)' }) @Matches(/^\d{4}-\d{2}-\d{2}$/) date!: string;
   @ApiProperty({ example: '10:00', description: 'A start time offered by GET /availability/slots' })

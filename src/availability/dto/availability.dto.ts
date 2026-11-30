@@ -6,7 +6,8 @@ const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const END_TIME = /^(([01]\d|2[0-3]):[0-5]\d|24:00)$/;
 
 export class AvailabilityQueryDto {
-  @ApiProperty() @IsString() @MinLength(1) @MaxLength(100) serviceId!: string;
+  @ApiPropertyOptional({ description: 'Exactly one of serviceId / packageId' }) @IsOptional() @IsString() @MinLength(1) @MaxLength(100) serviceId?: string;
+  @ApiPropertyOptional({ description: 'Slice 2: a package (one visit, its own duration, no add-ons)' }) @IsOptional() @IsString() @MinLength(1) @MaxLength(100) packageId?: string;
   @ApiProperty() @IsString() @MinLength(1) @MaxLength(100) branchId!: string;
   @ApiProperty({ example: '2026-12-01', description: 'Local date in Asia/Riyadh' })
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
@@ -34,7 +35,8 @@ export class AvailabilityResponseDto {
   @ApiProperty() date!: string;
   @ApiProperty({ example: 'Asia/Riyadh' }) timezone!: string;
   @ApiProperty({ example: '+03:00' }) utcOffset!: string;
-  @ApiProperty() serviceId!: string;
+  @ApiProperty({ type: String, nullable: true }) serviceId!: string | null;
+  @ApiProperty({ type: String, nullable: true }) packageId!: string | null;
   @ApiProperty() branchId!: string;
   @ApiProperty({ description: 'Service + selected add-ons' }) durationMinutes!: number;
   @ApiProperty() slotIntervalMinutes!: number;
